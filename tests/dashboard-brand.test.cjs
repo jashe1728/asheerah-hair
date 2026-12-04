@@ -14,13 +14,13 @@ test('original logo bytes are packaged unchanged, including embedded PDF image a
  assert.equal(sha(actual.getContents()),sha(expected.getContents()));
  assert.equal(sha(actual.dict.lookup(PDFName.of('SMask'),PDFRawStream).getContents()),sha(expected.dict.lookup(PDFName.of('SMask'),PDFRawStream).getContents()));
 });
-test('every PDF page repeats actual logo, editorial brand title and numbered footer',async()=>{
+test('every PDF page repeats centered logo, legacy tagline and numbered footer',async()=>{
  const order=fixture().order;order.items=Array.from({length:30},()=>order.items[0]);
  const bytes=await makeCustomerPdf(order,null),pdf=await PDFDocument.load(bytes),raw=bytes.toString('latin1');
  assert.ok(pdf.getPageCount()>2);assert.equal((raw.match(/\/Logo Do/g)||[]).length,pdf.getPageCount());
- assert.equal((raw.match(/\/F3 34 Tf/g)||[]).length,pdf.getPageCount());assert.match(raw,/\/BaseFont \/Times-Italic/);
+ assert.equal((raw.match(/90 0 0 [\d.]+ 252\.64 728 cm \/Logo Do/g)||[]).length,pdf.getPageCount());
  for(let i=0;i<pdf.getPageCount();i++)assert.ok(pdf.getPage(i).node.Resources().lookup(PDFName.of('XObject'),PDFDict).has(PDFName.of('Logo')));
- assert.ok(!raw.includes('Ashyeerah'));assert.ok(raw.includes('41736865657261682048616972')); // Asheerah Hair, exact case and spelling.
+ assert.ok(!raw.includes('Ashyeerah'));assert.ok(raw.includes('4245434155534520594F552044455345525645205448452042455354')); // Legacy tagline.
 });
 test('all customer email kinds seal original inline logo and PDF; HTML has no external font or image request',async()=>{
  const d=createDemo();const initial=await d.store.read(ID);initial.value.order.method='manual_dashboard';initial.value.order.status='awaiting_payment';initial.value.order.version=1;initial.value.order.manualRequestHash='a'.repeat(64);initial.value.operations.paymentConfirmation={amountCents:initial.value.order.totalCents,orderDigest:sha(JSON.stringify(initial.value.order))};await d.store.cas(ID,initial.etag,initial.value);await d.flow.record(ID,{version:0,carrier:'DHL',code:'DEMO-1'},'demo');

@@ -18,7 +18,7 @@ test('actual provider attachments match actual PDF renderer in all payment, fulf
   if(c.name!=='pt-multipage')assert.equal(pdf.getPageCount(),1,c.name+': ordinary orders must not strand notes or signoff on page 2');
   if(c.order.isTest)assert.ok(text.includes(t('TESTE - SEM COMPRA OU PAGAMENTO REAL')));
   assert.equal((source.match(/\/Logo Do/g)||[]).length,pdf.getPageCount());
-  assert.equal((source.match(/34 Tf .* 180 765 Tm/g)||[]).length,pdf.getPageCount());
+  assert.equal((source.match(/90 0 0 [\d.]+ 252\.64 728 cm \/Logo Do/g)||[]).length,pdf.getPageCount());
   const metrics=new Map(Object.values(require('../backend/order-pdf-template.json').glyphs).map(g=>[g[0].toLowerCase(),g]));
   const draws=[];
   for(const m of source.matchAll(/BT \/(F[12]) ([\d.]+) Tf [\d. ]+ rg 1 0 0 1 ([\d.]+) ([\d.]+) Tm <([a-f\d]+)> Tj/gi)){
