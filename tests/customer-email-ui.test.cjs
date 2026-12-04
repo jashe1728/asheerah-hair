@@ -7,7 +7,7 @@ function harness(){
  const context={window:{},document:{getElementById:id=>{assert.ok(nodes.has(id),id);return nodes.get(id)},createElement:tag=>node('',tag.toUpperCase()),addEventListener:(name,fn)=>events[name]=fn},crypto:crypto.webcrypto,Uint8Array,Date,JSON,Error};
  vm.runInNewContext(fs.readFileSync('gestao/customer-email.js','utf8'),context);events.DOMContentLoaded();
  let outerVersion=0,afterSaveCalls=0,version=0;
- const state=()=>({version,order:{id:'00000000-0000-4000-8000-00000000de01',method:'manual_dashboard',fulfillmentMethod:'delivery'},operations:{stage:'courier_accepted'},tracking:null,carriers:{DHL:'https://www.dhl.com/pt-en/home/tracking.html'},messages:[],audit:[],senderEnabled:false,receiptAvailable:false});
+ const state=()=>({version,order:{id:'00000000-0000-4000-8000-00000000de01',method:'manual_dashboard',fulfillmentMethod:'delivery'},operations:{stage:'courier_accepted'},tracking:null,carriers:{DHL:'https://www.dhl.com/pt-en/home/tracking.html'},messages:[],audit:[],senderEnabled:true,receiptAvailable:false});
  const api=async(path,input)=>{if(!input)return state();if(path.endsWith('/preview'))return {eventId:'event',version,digest:'a'.repeat(64),expiresAt:Date.now()+60000,payload:{from:'brand@example.invalid',to:['customer@example.invalid'],reply_to:'reply@example.invalid',subject:'review',text:'exact'}};if(path.endsWith('/approve')||path.endsWith('/resolve')){version++;return {status:'queued'}};throw Error('Unexpected API action');};
  const afterSave=async()=>{await new Promise(resolve=>setTimeout(resolve,5));outerVersion=version;afterSaveCalls++};
  return {nodes,app:context.window.AHCustomerEmail,order:state().order,api,afterSave,stats:()=>({outerVersion,version,afterSaveCalls})};
