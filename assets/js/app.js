@@ -880,7 +880,7 @@ function renderProduct(){
         </div>
       </div>
       <div class="mobile-purchase-bar">
-        <span class="mobile-purchase-price">${pricing.found ? money(price,cur) : uiTxt('combo_unavailable')}</span>
+        <span class="mobile-purchase-price">${pricing.found ? priceHTML(price, was, cur) : uiTxt('combo_unavailable')}</span>
         <button class="btn-primary" type="button" onclick="addCurrentToCart()" ${pricing.found?'':'disabled'}>${uiTxt('add_to_cart')}</button>
       </div>
       ${productReviewsHTML(p)}
