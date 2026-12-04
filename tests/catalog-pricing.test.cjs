@@ -34,8 +34,8 @@ test('wigs expose only updated lengths, HD lace options and cap sizes', () => {
     assert.deepEqual(product.options[3].values, expectedCaps, product.handle + ' cap sizes');
     assert.equal(product.variants.length, 9 * 3 * 3 * 3, product.handle + ' variant count');
   }
-  assert.equal(variant(byHandle('straight-wig'), ['16','5x5 HD','180%','SMALL']).price_eur, 185.99);
-  assert.equal(variant(byHandle('deep-wave'), ['16','5x5 HD','180%','SMALL']).price_eur, 191.99);
+  assert.equal(variant(byHandle('straight-wig'), ['16','5x5 HD','180%','SMALL']).price_eur, 205.99);
+  assert.equal(variant(byHandle('deep-wave'), ['16','5x5 HD','180%','SMALL']).price_eur, 211.99);
 });
 
 test('existing crochet products use the spreadsheet NTR medium 100g minimum prices', () => {
@@ -49,7 +49,7 @@ test('existing crochet products use the spreadsheet NTR medium 100g minimum pric
       for (const [i, grams] of ['100g','200g','300g'].entries()) {
         const item = variant(product, [length, grams]);
         assert.ok(item, `${product.handle} ${length}/${grams} exists`);
-        assert.equal(item.price_eur, values[i], `${product.handle} ${length}/${grams}`);
+        assert.equal(Math.round(item.price_eur * 100), Math.round(values[i] * 100) + 2000, `${product.handle} ${length}/${grams}`);
       }
     }
   }
@@ -65,7 +65,7 @@ test('P6/27 Deep Wave Crochet uses colored minimum prices and 16–22 inch optio
   };
   for (const [length, values] of Object.entries(prices)) {
     for (const [i, grams] of ['100g','200g','300g'].entries()) {
-      assert.equal(variant(product, [length, grams])?.price_eur, values[i], `${length}/${grams}`);
+      assert.equal(Math.round(variant(product, [length, grams])?.price_eur * 100), Math.round(values[i] * 100) + 2000, `${length}/${grams}`);
     }
   }
 });
@@ -76,7 +76,7 @@ test('Pixie Curly Bundles uses natural curly bundle minimum prices and 12–28 l
   assert.deepEqual(product.options[0].values, ['12','14','16','18','20','22','24','26','28']);
   const prices = [152.99,163.99,176.99,189.99,202.99,215.99,231.99,252.99,265.99];
   for (const [i, length] of product.options[0].values.entries()) {
-    assert.equal(variant(product, [length, '300g (3 pcs)'])?.price_eur, prices[i], `${length} inch`);
+    assert.equal(Math.round(variant(product, [length, '300g (3 pcs)'])?.price_eur * 100), Math.round(prices[i] * 100) + 2000, `${length} inch`);
   }
 });
 

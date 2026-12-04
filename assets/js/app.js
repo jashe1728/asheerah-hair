@@ -46,7 +46,7 @@ const SEEDED_PRODUCT_REVIEWS = [
 ];
 async function loadCatalog(){
   if (CATALOG) return CATALOG;
-  const r = await fetch('catalog.json?v=20261116-lamara-chocolate');
+  const r = await fetch('catalog.json?v=20261204-price-update');
   CATALOG = await r.json();
   refreshCartPrices();
   return CATALOG;

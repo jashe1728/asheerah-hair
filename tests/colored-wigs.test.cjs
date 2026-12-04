@@ -2,7 +2,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const catalog=require('../catalog.json');
 // Workbook Colored Wig-Bundle Pricelist:
-// Current selling price (price_eur): Minimum Selling Price table (L1 K15:P21 / L3 B15:C27, E15:F27, H15:I27) + extra.
+// Current selling price: workbook minimum plus product extra and the €20 sitewide increase.
 // Original price (compare_eur): Price Before Promotion table (L1 K34:P40 / L3 B34:C46, E34:F46, H34:I46) + extra (= MSP + 40 + extra).
 const cases=[
  ['chocolate-caramel-highlight-wig',{
@@ -44,7 +44,7 @@ for(const [handle,prices,extra,length,lace] of cases) test(handle+' has all shee
   const msp=prices[v.opt1]?.[v.opt3]?.[v.opt2==='5x5 HD'?0:1];
   assert.ok(msp!==undefined,`${handle} unexpected variant ${v.title}`);
   const before=msp+40;
-  assert.equal(v.price_eur,Math.round((msp+extra)*100)/100);
+  assert.equal(v.price_eur,Math.round((msp+extra+20)*100)/100);
   assert.equal(v.compare_eur,Math.round((before+extra)*100)/100);
   assert.ok(v.compare_eur>v.price_eur);
  }
@@ -69,6 +69,6 @@ test('saved carts refresh both sale and original prices without changing quantit
  const cart=[{handle:p.handle,opts,qty:2,priceEur:199.99,compareEur:null}];let saves=0;
  const context={getCart:()=>cart,saveCart:()=>saves++,findProduct:handle=>catalog.products.find(p=>p.handle===handle),variantPricing:(p,opts)=>{const v=p.variants.find(v=>Object.keys(opts).every(k=>v[k]===opts[k]));return {found:!!v,priceEur:v?.price_eur,compareEur:v?.compare_eur};}};
  vm.createContext(context);vm.runInContext(source.slice(start,end),context);context.refreshCartPrices();
- assert.equal(cart[0].priceEur,226.99);assert.equal(cart[0].compareEur,266.99);assert.equal(cart[0].qty,2);assert.deepEqual(cart[0].opts,opts);assert.equal(saves,1);
+ assert.equal(cart[0].priceEur,246.99);assert.equal(cart[0].compareEur,266.99);assert.equal(cart[0].qty,2);assert.deepEqual(cart[0].opts,opts);assert.equal(saves,1);
  context.refreshCartPrices();assert.equal(saves,1);
 });
