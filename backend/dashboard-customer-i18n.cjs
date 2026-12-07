@@ -26,7 +26,8 @@ const delayEditorial={
  de:{eyebrow:'AKTUELLES ZU DEINER BESTELLUNG',reassurance:'Wenn du Fragen hast, antworte auf diese E-Mail oder schreibe uns an',careFooter:'Sorgfalt in jedem Detail.'},
  it:{eyebrow:'AGGIORNAMENTO SUL TUO ORDINE',reassurance:'Se hai domande, rispondi a questa email o scrivici a',careFooter:'Cura in ogni dettaglio.'}
 };
-function copy(language){const lang=normalizeLanguage(language);return {lang,...Object.fromEntries(keys.map((key,i)=>[key,rows[lang][i]])),delay:{...delayCopy[lang],...delayEditorial[lang]}};}
+const delayStatus={pt:'Encomenda atrasada',en:'Order delayed',es:'Pedido retrasado',fr:'Commande retardée',de:'Bestellung verzögert',it:'Ordine in ritardo'};
+function copy(language){const lang=normalizeLanguage(language);return {lang,...Object.fromEntries(keys.map((key,i)=>[key,rows[lang][i]])),delay:{...delayCopy[lang],...delayEditorial[lang],status:delayStatus[lang]}};}
 const reference=id=>'#'+id.slice(-8).toUpperCase();
 const options=item=>String(item.variant||Object.values(item.opts||{}).filter(Boolean).join(' · ')||item.options||'');
 module.exports={copy,reference,options,formatter};
