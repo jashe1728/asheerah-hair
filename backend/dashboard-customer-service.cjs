@@ -52,7 +52,7 @@ function service(env,options={}){return workflow({store:storeFor(env),secret:sig
 async function previewResponse(request,env,by,id,eventId,format){
  if(!enabled(env)||!by||request.method!=='GET')return json({error:'Indisponível.'},404);
  try{const p=await service(env).previewContent(id,eventId),headers={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
-  if(format==='pdf'){const a=p.attachments.find(a=>a.filename.endsWith('.pdf'));return new Response(Buffer.from(a.content,'base64'),{headers:{...headers,'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="'+a.filename+'"','X-Frame-Options':'DENY'}});}
+  if(format==='pdf'){const a=p.attachments.find(a=>a.filename?.endsWith('.pdf'));if(!a)return json({error:'PDF indisponível.'},404);return new Response(Buffer.from(a.content,'base64'),{headers:{...headers,'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="'+a.filename+'"','X-Frame-Options':'DENY'}});}
   const logo=p.attachments.find(a=>a.content_id==='asheerah-logo');return new Response('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>'+p.html.replace('cid:asheerah-logo','data:image/png;base64,'+logo.content)+'</body></html>',{headers:{...headers,'Content-Type':'text/html; charset=utf-8','X-Frame-Options':'SAMEORIGIN','Content-Security-Policy':"default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox"}});
  }catch(e){if(!e.status||e.status>=500)diagnostic('preview',id,e);return json({error:e.status?e.message:'Pré-visualização indisponível.'},e.status||503)}
 }
