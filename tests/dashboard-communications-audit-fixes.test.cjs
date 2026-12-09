@@ -306,8 +306,8 @@ test('pickup supplier_accepted label, Marcar pronta para recolha verb, grouped a
 
   // Asset versions bumped and sandbox allow-same-origin preserved without scripts
   assert.match(html, /dashboard\.css\?v=20261209-comms1/);
-  assert.match(html, /dashboard\.js\?v=20261209-comms1/);
-  assert.match(html, /customer-email\.css\?v=20261209-comms1/);
-  assert.match(html, /customer-email\.js\?v=20261209-comms1/);
+  assert.match(html, /dashboard\.js\?v=20261209-track1/);
+  assert.match(html, /customer-email\.css\?v=20261209-track1/);
+  assert.match(html, /customer-email\.js\?v=20261209-track1/);
   assert.match(html, /<iframe id="customerHtml" title="Email exato à cliente" sandbox="allow-same-origin">/);
 });

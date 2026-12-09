@@ -21,7 +21,7 @@ const actionCopy={
  approve_paid_email:['Rever e enviar e-mail','Confere a destinatária e os detalhes da compra. Só depois da tua confirmação será pedido o envio.','Confirmei a destinatária e os detalhes da compra.'],
  supplier_sent:['Já enviaste o pedido ao fornecedor?','Primeiro descarrega o resumo e envia-o pelo canal habitual. Este botão regista que o envio foi feito por ti.','Já enviei o pedido ao fornecedor.'],
  supplier_accepted:['O fornecedor confirmou?','Regista a resposta do fornecedor. A aceitação do pedido ainda não significa que a transportadora recebeu a encomenda.','Recebi a confirmação de aceitação do fornecedor.'],
- courier_accepted:['Confirmar entrega à transportadora','Regista apenas depois de o fornecedor ou a transportadora confirmarem que o volume foi recebido para envio.','Recebi a confirmação de entrega da encomenda à transportadora.'],
+ courier_accepted:['Confirmar entrega à transportadora','Regista apenas depois de o fornecedor ou a transportadora confirmarem que o volume foi recebido para envio. O código opcional guarda apenas o registo interno e não envia e-mail — depois usa «Enviar seguimento» para rever e enviar à cliente.','Recebi a confirmação de entrega da encomenda à transportadora.'],
  pickup_ready:['Pronta para recolha','Confirma que a encomenda está disponível na loja e que avisaste a cliente pelo teu canal habitual.','A encomenda está na loja e já avisei a cliente.'],
  delivered:['Concluir encomenda','Regista a entrega ou recolha apenas depois de receberes a respetiva confirmação.','Confirmei que a cliente recebeu ou recolheu a encomenda.']
 };
@@ -53,7 +53,13 @@ async function api(path,body){
  const r=await fetch('/management-api/'+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',headers:body?{'Content-Type':'application/json'}:{},...(body?{body:JSON.stringify(body)}:{})});
  const data=await r.json().catch(()=>({error:'Não foi possível ligar à área privada.'}));
  if(r.status===401&&!path.startsWith('auth/')){if(version===lockVersion&&!document.body.classList.contains('is-locked'))lock();throw Error('Entra com o teu e-mail para continuar.');}
- if(!r.ok)throw Error(data.error||'Não foi possível guardar. Tenta novamente.');return data;
+ if(!r.ok){const err=Error(data.error||'Não foi possível guardar. Tenta novamente.');err.status=r.status;throw err;}return data;
+}
+async function fetchFile(url){
+ const version=lockVersion;
+ const r=await fetch(url,{method:'GET',credentials:'same-origin',cache:'no-store'});
+ if(r.status===401&&version===lockVersion&&!document.body.classList.contains('is-locked'))lock();
+ return r;
 }
 function lock(){
  window.AHCustomerEmail?.reset();
@@ -138,9 +144,9 @@ function renderDetail(){
   const custGroup=document.createElement('div');custGroup.className='detail-group detail-group-customer';
   const custLabel=document.createElement('span');custLabel.className='detail-group-label';custLabel.textContent='E-mails à cliente';
   const custBtns=document.createElement('div');custBtns.className='detail-group-buttons';
-  const d=document.createElement('button');d.type='button';d.id='openDelayEmail';d.className='button subtle';d.textContent='Avisar atraso';d.hidden=!(isPaid&&o.dashboardDelayEligible);d.onclick=()=>window.AHCustomerEmail.open(o,{api,afterSave:acceptCustomerOrder,mode:'delay'});custBtns.append(d);
-  const t=document.createElement('button');t.type='button';t.id='openTrackingEmail';t.className='button subtle';t.textContent=o.dashboardTrackingCorrection?'Corrigir seguimento':'Enviar seguimento';t.hidden=!(isPaid&&o.dashboardTrackingEligible);t.onclick=()=>window.AHCustomerEmail.open(o,{api,afterSave:acceptCustomerOrder,mode:'tracking'});custBtns.append(t);
-  const h=document.createElement('button');h.type='button';h.id='openEmailHistory';h.className='button subtle';h.textContent='E-mails e histórico';h.onclick=()=>window.AHCustomerEmail.open(o,{api,afterSave:acceptCustomerOrder,mode:'history'});custBtns.append(h);
+  const d=document.createElement('button');d.type='button';d.id='openDelayEmail';d.className='button subtle';d.textContent='Avisar atraso';d.hidden=!(isPaid&&o.dashboardDelayEligible);d.onclick=()=>window.AHCustomerEmail.open(o,{api,fetchFile,afterSave:acceptCustomerOrder,mode:'delay'});custBtns.append(d);
+  const t=document.createElement('button');t.type='button';t.id='openTrackingEmail';t.className='button subtle';t.textContent=o.dashboardTrackingCorrection?'Corrigir seguimento':'Enviar seguimento';t.hidden=!(isPaid&&o.dashboardTrackingEligible);t.onclick=()=>window.AHCustomerEmail.open(o,{api,fetchFile,afterSave:acceptCustomerOrder,mode:'tracking'});custBtns.append(t);
+  const h=document.createElement('button');h.type='button';h.id='openEmailHistory';h.className='button subtle';h.textContent='E-mails e histórico';h.onclick=()=>window.AHCustomerEmail.open(o,{api,fetchFile,afterSave:acceptCustomerOrder,mode:'history'});custBtns.append(h);
   custGroup.append(custLabel,custBtns);groups.append(custGroup);hasGroups=true;
  }
  if(hasGroups)actionsEl.append(groups);

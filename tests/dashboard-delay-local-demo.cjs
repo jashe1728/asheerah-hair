@@ -41,6 +41,9 @@ const IDS = Object.freeze({
   unpaidOrangeMoney: '00000000-0000-4000-8000-00000000de17',
   deliveryTrackingEligible: '00000000-0000-4000-8000-00000000de18',
   incompleteEmpty: '00000000-0000-4000-8000-00000000de19',
+  deliveryTrackingGlyph422: '00000000-0000-4000-8000-00000000de20',
+  deliveryTrackingBadAmounts: '00000000-0000-4000-8000-00000000de21',
+  deliveryTrackingBlockedAmbiguous: '00000000-0000-4000-8000-00000000de22',
 });
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -239,6 +242,50 @@ function syntheticFixtures() {
       stage: 'new',
       status: 'pending_checkout',
       noOp: true,
+    }),
+    mk(IDS.deliveryTrackingGlyph422, {
+      name: 'Łukasz Glyph (Sintético)',
+      email: 'tracking-glyph@example.invalid',
+      fulfillmentMethod: 'delivery',
+      fulfillmentAddress: 'Rua Fictícia 70, Lisboa, PT',
+      stage: 'courier_accepted',
+    }),
+    mk(IDS.deliveryTrackingBadAmounts, {
+      name: 'Joana Valores (Sintético)',
+      email: 'tracking-amounts@example.invalid',
+      fulfillmentMethod: 'delivery',
+      fulfillmentAddress: 'Rua Fictícia 80, Lisboa, PT',
+      stage: 'courier_accepted',
+      extraOrder: { discountCents: undefined },
+    }),
+    mk(IDS.deliveryTrackingBlockedAmbiguous, {
+      name: 'Kátia Bloqueada (Sintético)',
+      email: 'tracking-blocked@example.invalid',
+      fulfillmentMethod: 'delivery',
+      fulfillmentAddress: 'Rua Fictícia 90, Lisboa, PT',
+      stage: 'courier_accepted',
+      extraOp: {
+        version: 2,
+        tracking: 'SYNTHETIC-OLD-AMBIG',
+        customerComms: {
+          schema: 1,
+          receiptOwner: null,
+          tracking: { carrier: 'DHL', code: 'SYNTHETIC-OLD-AMBIG', url: 'https://www.dhl.com/pt-en/home/tracking.html' },
+          messages: [{
+            eventId: '00000000-0000-4000-8000-00000000ab22',
+            kind: 'tracking',
+            status: 'ambiguous',
+            tracking: { carrier: 'DHL', code: 'SYNTHETIC-OLD-AMBIG', url: 'https://www.dhl.com/pt-en/home/tracking.html' },
+            version: 1,
+            createdAt: Date.parse('2026-12-08T16:56:00Z'),
+            approvedAt: Date.parse('2026-12-08T16:56:25.568Z'),
+            firstAttemptAt: Date.parse('2026-12-08T17:01:01.905Z'),
+            attempts: 1,
+            digest: 'a'.repeat(64),
+          }],
+          audit: [{ action: 'attempt', by: 'server', at: '2026-12-08T17:01:01.905Z', eventId: '00000000-0000-4000-8000-00000000ab22' }],
+        },
+      },
     }),
   ];
 }
@@ -493,7 +540,7 @@ async function runCheck() {
       });
       assert.equal(unpaidPreview.status, 409);
 
-      // 9. Delivery courier_accepted exposes focused tracking eligibility and sends tracking
+      // 9. Delivery courier_accepted exposes focused tracking eligibility, serves authenticated PDF preview, and sends tracking
       assert.equal(byId[IDS.deliveryTrackingEligible].dashboardTrackingEligible, true);
       const tRec = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingEligible}/customer-email/record`, {
         version: 0, carrier: 'FedEx', code: 'SYNTHETIC-TRK-01',
@@ -503,16 +550,61 @@ async function runCheck() {
         version: 1, kind: 'tracking',
       });
       assert.equal(tPrev.status, 200);
+      const pdfRes = await active.mf.dispatchFetch(
+        `https://${ORIGIN_HOST}/management-api/orders/${IDS.deliveryTrackingEligible}/customer-email/previews/${tPrev.data.eventId}/pdf`,
+        { method: 'GET', headers: { Cookie: `${COOKIE}=${token}` } }
+      );
+      assert.equal(pdfRes.status, 200);
+      assert.match(pdfRes.headers.get('content-type') || '', /application\/pdf/i);
       const tApp = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingEligible}/customer-email/approve`, {
         eventId: tPrev.data.eventId, version: tPrev.data.version, digest: tPrev.data.digest, key: 'e'.repeat(48), acknowledged: true,
       });
       assert.equal(tApp.status, 200);
       assert.equal(tApp.data.status, 'accepted');
+      // Pruned/expired preview PDF returns 410 JSON (never navigates when fetched by UI)
+      const pdfGone = await active.mf.dispatchFetch(
+        `https://${ORIGIN_HOST}/management-api/orders/${IDS.deliveryTrackingEligible}/customer-email/previews/${tPrev.data.eventId}/pdf`,
+        { method: 'GET', headers: { Cookie: `${COOKIE}=${token}` } }
+      );
+      assert.equal(pdfGone.status, 410);
 
       // 10. Incomplete checkout returns empty history with zero fabricated records
       const empty = await active.api(token, `/management-api/orders/${IDS.incompleteEmpty}/customer-email`);
       assert.equal(empty.status, 200);
       assert.deepEqual(empty.data.history, []);
+
+      // 11. Unsupported PDF glyph returns explicit 422 after independent record, zero outbound
+      const callsBeforeEdges = active.outboundCalls.length;
+      const gRec = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingGlyph422}/customer-email/record`, {
+        version: 0, carrier: 'DHL', code: 'SYNTHETIC-GLYPH-1',
+      });
+      assert.equal(gRec.status, 200);
+      const gPrev = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingGlyph422}/customer-email/preview`, {
+        version: 1, kind: 'tracking',
+      });
+      assert.equal(gPrev.status, 422);
+
+      // 12. Invalid amounts keep internal record available while GET flags trackingPreviewEligible=false
+      const badGet = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBadAmounts}/customer-email`);
+      assert.equal(badGet.status, 200);
+      assert.equal(badGet.data.trackingEligible, true);
+      assert.equal(badGet.data.trackingPreviewEligible, false);
+      assert.equal(badGet.data.trackingPreviewReason, 'invalid_amounts');
+      const badRec = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBadAmounts}/customer-email/record`, {
+        version: 0, carrier: '17TRACK', code: 'SYNTHETIC-AMT-1',
+      });
+      assert.equal(badRec.status, 200);
+      const badPrev = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBadAmounts}/customer-email/preview`, {
+        version: 1, kind: 'tracking',
+      });
+      assert.equal(badPrev.status, 409);
+
+      // 13. Pre-existing ambiguous tracking record blocks new record/preview (409) without resending
+      const ambRec = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email/record`, {
+        version: 2, carrier: 'DHL', code: 'SYNTHETIC-NEW',
+      });
+      assert.equal(ambRec.status, 409);
+      assert.equal(active.outboundCalls.length, callsBeforeEdges);
     } finally {
       await active.dispose();
     }
@@ -554,6 +646,9 @@ async function runCheck() {
         'unpaid-orange-money-history-and-409-send',
         'delivery-focused-tracking-accepted',
         'incomplete-empty-history',
+        'tracking-unsupported-glyph-422',
+        'tracking-invalid-amounts-preview-blocked-record-preserved',
+        'tracking-ambiguous-blocker-409',
       ],
     }, null, 2));
   } finally {
@@ -644,7 +739,10 @@ async function runServe(noSend, port) {
     console.log(`  - #0000DE17 (Gisela Orange Money · awaiting_payment) -> unpaid read-only history with initial request email`);
     console.log(`  - #0000DE18 (Helena Seguimento · delivery courier_accepted) -> focused Enviar seguimento mode`);
     console.log(`  - #0000DE19 (Inês Incompleta · pending_checkout) -> empty history state`);
-    console.log('Key UI selectors: #openDelayEmail, #openTrackingEmail, #openEmailHistory, #customerDelayEta, #customerDelayNote, #customerDelaySubmit, #customerCarrier, #customerCode, #customerAck, #customerApprove, #customerNotice, #customerBlocker, #customerMessages, #customerHtmlDetails, #customerSupportDetails');
+    console.log(`  - #0000DE20 (Łukasz Glyph · delivery courier_accepted) -> internal record OK, PDF preview explicit 422`);
+    console.log(`  - #0000DE21 (Joana Valores · delivery courier_accepted) -> trackingPreviewEligible=false, internal record OK`);
+    console.log(`  - #0000DE22 (Kátia Bloqueada · delivery courier_accepted) -> pre-existing ambiguous tracking blocker (disabled form + support entry)`);
+    console.log('Key UI selectors: #openDelayEmail, #openTrackingEmail, #openEmailHistory, #customerDelayEta, #customerDelayNote, #customerDelaySubmit, #customerCarrier, #customerCode, #customerTrackingSubmit, #customerPdf, #customerAck, #customerApprove, #customerNotice, #customerBlocker, #customerBlockerSupport, #customerMessages, #customerHtmlDetails, #customerSupportDetails');
     console.log('Press Ctrl+C to stop.\n');
   });
 
