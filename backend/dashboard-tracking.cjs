@@ -10,7 +10,7 @@ function valid(secret,id,m){try{return hash(m.payload)===m.digest&&crypto.timing
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 const approvalTag=(secret,id,m)=>crypto.createHmac('sha256',secret).update(JSON.stringify(['dashboard-customer/approval/v1',id,m.eventId,m.digest,m.version,m.approvedBy,m.approvedAt,m.approvalKey])).digest('hex');
 function delayInput(d){if(!d||typeof d!=='object'||Array.isArray(d)||!['none','3_5_business_days','1_week','1_2_weeks'].includes(d.etaPreset)||typeof d.note!=='string'||d.note.length>300)fail('Prazo ou nota inválidos.',400);return {etaPreset:d.etaPreset,note:d.note};}
-function eligibleKind(r,kind){eligible(r,kind==='tracking'||kind==='correction');if(kind==='delay'&&(r.order.fulfillmentMethod==='pickup'||!['new','supplier_sent','supplier_accepted','courier_accepted'].includes(r.operations.stage)))fail('Atualização indisponível para esta encomenda.');}
+function eligibleKind(r,kind){eligible(r,kind==='tracking'||kind==='correction');if(kind==='delay'){const stages=r.order.fulfillmentMethod==='pickup'?['new','supplier_sent','supplier_accepted']:['new','supplier_sent','supplier_accepted','courier_accepted'];if(!stages.includes(r.operations.stage))fail('Atualização indisponível para esta encomenda.');}}
 function eligible(r,tracking=true,document=true){
  const o=r.order,p=r.operations;
  if(document)validateAmounts(o);

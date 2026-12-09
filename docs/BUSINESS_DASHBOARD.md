@@ -83,6 +83,12 @@ The mobile interface now uses fixed bottom navigation, concise phone headings, a
 
 158 tests pass, including two new simulated checkout-to-dashboard ingestion tests. They verify that the checkout handler's durable order archive is what the authenticated management endpoint reads, for both online paid events and pending Orange Money requests. No real purchase or customer order was created for these checks.
 
+## Delay notices for delivery and store collection
+
+Under **Comunicação à cliente → Avisar atraso na entrega**, paid home-delivery and store-collection orders can both use the reviewed delay email. For collection orders, the notice concerns delayed arrival at the collection store, not a courier tracking update. It is available at `new`, `supplier_sent` and `supplier_accepted`, and stops once the order is `pickup_ready` or `delivered`. Home-delivery notices also remain available at `courier_accepted`.
+
+The server checks eligibility when displaying the form, creating the preview, approving and immediately before dispatch. Confirmed payment, historical classification, active-order and concurrency safeguards still apply. The operator must review and explicitly approve each email; no fulfillment stage changes or courier code are required for a collection delay. Delay emails have no order PDF attachment. Existing estimate-expiry, sealed payload and duplicate-send protections are unchanged.
+
 ## Manual-order confirmation emails
 
 The manual quote/review step uses the `MANUAL_ORDER_SIGNING_SECRET` Worker secret (at least 32 nonblank bytes; provision it securely, never in source or plaintext variables). For backwards compatibility, an absent dedicated key can use a sufficiently strong `WORKER_GAS_SECRET`, but an explicitly invalid dedicated key fails closed. Keep the legacy accounting integration secret unchanged when provisioning the manual quote key. A key change invalidates outstanding review tokens; review again before creating an order.
