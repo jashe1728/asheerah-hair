@@ -244,9 +244,9 @@ test('dashboard order detail renders direct Avisar atraso button only when serve
   assert.match(js, /dashboardDelayEligible/);
   assert.match(js, /Avisar atraso/);
   assert.match(js, /mode:\s*'delay'/);
-  assert.match(html, /customer-email\.js\?v=20261209-delay-v3/);
-  assert.match(html, /customer-email\.css\?v=20261209-delay-v3/);
-  assert.match(html, /dashboard\.js\?v=20261209-delay-v2/);
+  assert.match(html, /customer-email\.js\?v=20261209-comms1/);
+  assert.match(html, /customer-email\.css\?v=20261209-comms1/);
+  assert.match(html, /dashboard\.js\?v=20261209-comms1/);
 });
 
 test('preview iframe uses sandbox="allow-same-origin" without allow-scripts while backend CSP remains sandboxed and script-free', () => {

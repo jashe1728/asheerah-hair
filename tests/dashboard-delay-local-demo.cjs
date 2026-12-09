@@ -36,6 +36,11 @@ const IDS = Object.freeze({
   pickupAccepted: '00000000-0000-4000-8000-00000000de12',
   deliveryAmbiguous: '00000000-0000-4000-8000-00000000de13',
   pickupReadyBlocked: '00000000-0000-4000-8000-00000000de14',
+  pickupAutoArchived: '00000000-0000-4000-8000-00000000de15',
+  manualLegacyAccepted: '00000000-0000-4000-8000-00000000de16',
+  unpaidOrangeMoney: '00000000-0000-4000-8000-00000000de17',
+  deliveryTrackingEligible: '00000000-0000-4000-8000-00000000de18',
+  incompleteEmpty: '00000000-0000-4000-8000-00000000de19',
 });
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -103,14 +108,14 @@ function bundleActualWorker(wranglerBin, outDir) {
 }
 
 function syntheticFixtures() {
-  const mk = (id, { name, email, fulfillmentMethod, fulfillmentAddress, stage }) => {
+  const mk = (id, { name, email, fulfillmentMethod, fulfillmentAddress, stage, method = 'stripe', status = 'paid', extraOrder = {}, extraOp = null, noOp = false }) => {
     const order = {
       version: 1,
       id,
       createdAt: '2026-12-01T10:00:00Z',
       language: 'pt',
-      method: 'stripe',
-      status: 'paid',
+      method,
+      status,
       customer: {
         name,
         email,
@@ -133,9 +138,35 @@ function syntheticFixtures() {
       totalCents: fulfillmentMethod === 'pickup' ? 15000 : 16000,
       fulfillmentMethod,
       fulfillmentAddress,
+      ...extraOrder,
     };
-    const op = { version: 0, stage, tracking: '', notes: 'SYNTHETIC LOCAL DEMO ONLY', events: [] };
+    const op = noOp ? null : { version: 0, stage, tracking: '', notes: 'SYNTHETIC LOCAL DEMO ONLY', events: [], ...(extraOp || {}) };
     return { order, op };
+  };
+  const manualOrder = mk(IDS.manualLegacyAccepted, {
+    name: 'Eva Manual (Sintético)',
+    email: 'manual-legacy@example.invalid',
+    fulfillmentMethod: 'delivery',
+    fulfillmentAddress: 'Rua Fictícia 30, Lisboa, PT',
+    stage: 'supplier_sent',
+    method: 'manual_dashboard',
+    status: 'awaiting_payment',
+    extraOrder: { manualRequestHash: 'a'.repeat(64) },
+  });
+  manualOrder.op.paymentConfirmation = {
+    amountCents: manualOrder.order.totalCents,
+    orderDigest: sha256(JSON.stringify(manualOrder.order)),
+    reference: 'SYNTHETIC-RECEIPT',
+    by: OPERATOR_EMAIL,
+    at: '2026-12-02T10:00:00Z',
+  };
+  manualOrder.op.paidEmail = {
+    status: 'accepted',
+    eventId: 'synthetic-legacy-paid-01',
+    createdAt: '2026-12-02T10:05:00Z',
+    firstAttemptAt: '2026-12-02T10:06:00Z',
+    acceptedAt: '2026-12-02T10:06:02Z',
+    providerId: 'synthetic-legacy-manual-id',
   };
   return [
     mk(IDS.deliveryAccepted, {
@@ -165,6 +196,49 @@ function syntheticFixtures() {
       fulfillmentMethod: 'pickup',
       fulfillmentAddress: 'Loja Fictícia Amadora',
       stage: 'pickup_ready',
+    }),
+    mk(IDS.pickupAutoArchived, {
+      name: 'Filipa Recolha Auto (Sintético)',
+      email: 'pickup-archived@example.invalid',
+      fulfillmentMethod: 'pickup',
+      fulfillmentAddress: 'Loja Fictícia Amadora',
+      stage: 'supplier_accepted',
+      extraOrder: {
+        emailAttemptAt: '2026-11-29T19:40:50.000Z',
+        emailSentAt: '2026-11-29T19:40:55.124Z',
+        emailProviderId: 'synthetic-archived-auto-id',
+      },
+    }),
+    manualOrder,
+    mk(IDS.unpaidOrangeMoney, {
+      name: 'Gisela Orange Money (Sintético)',
+      email: 'om-unpaid@example.invalid',
+      fulfillmentMethod: 'delivery',
+      fulfillmentAddress: 'Rua Fictícia 40, Bissau, GW',
+      stage: 'new',
+      method: 'orange_money',
+      status: 'awaiting_payment',
+      noOp: true,
+      extraOrder: {
+        emailSentAt: '2026-12-05T14:00:00.000Z',
+        emailProviderId: 'synthetic-om-request-id',
+      },
+    }),
+    mk(IDS.deliveryTrackingEligible, {
+      name: 'Helena Seguimento (Sintético)',
+      email: 'tracking-ok@example.invalid',
+      fulfillmentMethod: 'delivery',
+      fulfillmentAddress: 'Rua Fictícia 50, Lisboa, PT',
+      stage: 'courier_accepted',
+    }),
+    mk(IDS.incompleteEmpty, {
+      name: 'Inês Incompleta (Sintético)',
+      email: 'incomplete-empty@example.invalid',
+      fulfillmentMethod: 'delivery',
+      fulfillmentAddress: 'Rua Fictícia 60, Lisboa, PT',
+      stage: 'new',
+      status: 'pending_checkout',
+      noOp: true,
     }),
   ];
 }
@@ -253,7 +327,7 @@ async function createIsolatedRuntime({ sendEnabled = true, bundleCode, compat, M
   const bucket = await mf.getR2Bucket('REVIEW_MEDIA');
   for (const { order, op } of syntheticFixtures()) {
     await bucket.put('business-orders/' + order.id + '.json', JSON.stringify(order));
-    await bucket.put('business-operations/' + order.id + '.json', JSON.stringify(op));
+    if (op) await bucket.put('business-operations/' + order.id + '.json', JSON.stringify(op));
   }
   await bucket.put('business-backfill-complete', 'synthetic-local-only');
   if (sendEnabled) {
@@ -387,6 +461,58 @@ async function runCheck() {
         version: 0, kind: 'delay', delay: { etaPreset: 'none', note: '' },
       });
       assert.equal(denied.status, 409);
+
+      // 6. Archived automatic pickup receipt appears in unified history with no spool record
+      assert.equal(byId[IDS.pickupAutoArchived].emailProviderId, undefined);
+      assert.equal(byId[IDS.pickupAutoArchived].dashboardTrackingEligible, false);
+      const arch = await active.api(token, `/management-api/orders/${IDS.pickupAutoArchived}/customer-email`);
+      assert.equal(arch.status, 200);
+      assert.equal(arch.data.messages.length, 0);
+      assert.equal(arch.data.history.length, 1);
+      assert.equal(arch.data.history[0].source, 'automatic_order');
+      assert.equal(arch.data.history[0].providerId, 'synthetic-archived-auto-id');
+      assert.equal(arch.data.history[0].mutableEventId, null);
+
+      // 7. Legacy manual paid acceptance appears in unified history and rejects dashboard resolve
+      const leg = await active.api(token, `/management-api/orders/${IDS.manualLegacyAccepted}/customer-email`);
+      assert.equal(leg.status, 200);
+      assert.equal(leg.data.history.length, 1);
+      assert.equal(leg.data.history[0].source, 'legacy_manual_paid');
+      assert.equal(leg.data.history[0].providerId, 'synthetic-legacy-manual-id');
+      assert.equal(leg.data.history[0].mutableEventId, null);
+
+      // 8. Unpaid Orange Money exposes read-only initial automatic email history and blocks sends
+      const unpaid = await active.api(token, `/management-api/orders/${IDS.unpaidOrangeMoney}/customer-email`);
+      assert.equal(unpaid.status, 200);
+      assert.equal(unpaid.data.delayEligible, false);
+      assert.equal(unpaid.data.trackingEligible, false);
+      assert.equal(unpaid.data.history.length, 1);
+      assert.equal(unpaid.data.history[0].providerId, 'synthetic-om-request-id');
+      const unpaidPreview = await active.api(token, `/management-api/orders/${IDS.unpaidOrangeMoney}/customer-email/preview`, {
+        version: 0, kind: 'delay', delay: { etaPreset: 'none', note: '' },
+      });
+      assert.equal(unpaidPreview.status, 409);
+
+      // 9. Delivery courier_accepted exposes focused tracking eligibility and sends tracking
+      assert.equal(byId[IDS.deliveryTrackingEligible].dashboardTrackingEligible, true);
+      const tRec = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingEligible}/customer-email/record`, {
+        version: 0, carrier: 'FedEx', code: 'SYNTHETIC-TRK-01',
+      });
+      assert.equal(tRec.status, 200);
+      const tPrev = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingEligible}/customer-email/preview`, {
+        version: 1, kind: 'tracking',
+      });
+      assert.equal(tPrev.status, 200);
+      const tApp = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingEligible}/customer-email/approve`, {
+        eventId: tPrev.data.eventId, version: tPrev.data.version, digest: tPrev.data.digest, key: 'e'.repeat(48), acknowledged: true,
+      });
+      assert.equal(tApp.status, 200);
+      assert.equal(tApp.data.status, 'accepted');
+
+      // 10. Incomplete checkout returns empty history with zero fabricated records
+      const empty = await active.api(token, `/management-api/orders/${IDS.incompleteEmpty}/customer-email`);
+      assert.equal(empty.status, 200);
+      assert.deepEqual(empty.data.history, []);
     } finally {
       await active.dispose();
     }
@@ -423,6 +549,11 @@ async function runCheck() {
         'unexpected-redirect-ambiguous-no-follow-no-retry',
         'pickup-ready-ineligible-409',
         'no-send-mode-approval-blocked-409',
+        'archived-auto-pickup-history-no-spool',
+        'legacy-manual-paid-history-readonly',
+        'unpaid-orange-money-history-and-409-send',
+        'delivery-focused-tracking-accepted',
+        'incomplete-empty-history',
       ],
     }, null, 2));
   } finally {
@@ -508,7 +639,12 @@ async function runServe(noSend, port) {
     console.log(`  - #0000DE12 (Beatriz Recolha · pickup) -> intercepted ACCEPTED (no PDF)`);
     console.log(`  - #0000DE13 (Carla Incerto · delivery) -> intercepted AMBIGUOUS (unexpected_redirect)`);
     console.log(`  - #0000DE14 (Diana Pronta · pickup_ready) -> delay ineligible (no Avisar atraso button)`);
-    console.log('Key UI selectors: #openDelayEmail, #customerDelayEta, #customerDelayNote, #customerDelaySubmit, #customerAck, #customerApprove, #customerNotice, #customerBlocker, #customerSupportDetails');
+    console.log(`  - #0000DE15 (Filipa Recolha Auto · pickup supplier_accepted) -> archived automatic email in history + 'Preparar recolha na loja'`);
+    console.log(`  - #0000DE16 (Eva Manual · manual_dashboard) -> legacy manual accepted email in history`);
+    console.log(`  - #0000DE17 (Gisela Orange Money · awaiting_payment) -> unpaid read-only history with initial request email`);
+    console.log(`  - #0000DE18 (Helena Seguimento · delivery courier_accepted) -> focused Enviar seguimento mode`);
+    console.log(`  - #0000DE19 (Inês Incompleta · pending_checkout) -> empty history state`);
+    console.log('Key UI selectors: #openDelayEmail, #openTrackingEmail, #openEmailHistory, #customerDelayEta, #customerDelayNote, #customerDelaySubmit, #customerCarrier, #customerCode, #customerAck, #customerApprove, #customerNotice, #customerBlocker, #customerMessages, #customerHtmlDetails, #customerSupportDetails');
     console.log('Press Ctrl+C to stop.\n');
   });
 

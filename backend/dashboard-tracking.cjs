@@ -4,6 +4,33 @@ const {render}=require('./dashboard-customer-email.cjs');
 const {validateAmounts}=require('./dashboard-customer-amounts.cjs');
 const CARRIERS=Object.freeze({DHL:'https://www.dhl.com/pt-en/home/tracking.html','17TRACK':'https://extcall.17track.net/pt/multiline',FedEx:'https://www.fedex.com/pt-pt/tracking.html'});
 const SAFE_PROVIDER_REASONS=new Set(['transport_error','timeout','unexpected_redirect','body_missing','body_too_large','invalid_json','invalid_provider_id','provider_rejected','provider_rate_limited','provider_http_error']);
+const SAFE_WORKFLOW_REASONS=new Set(['attempt_outcome_unknown','delay_estimate_expired','order_no_longer_eligible','snapshot_changed','sealed_payload_invalid','retry_window_expired','lease_expired','payload_mismatch']);
+const PROVIDER_ID_RE=/^[A-Za-z0-9_-]{1,128}$/;
+function safeTime(v){if(typeof v==='number'&&Number.isFinite(v))return v;if(typeof v==='string'&&v.trim()){const t=Date.parse(v);if(Number.isFinite(t))return t;}return null;}
+function safeProviderId(v){return typeof v==='string'&&PROVIDER_ID_RE.test(v)?v:null;}
+function safeReason(v){return typeof v==='string'&&(/^provider_\d{3}$/.test(v)||SAFE_PROVIDER_REASONS.has(v)||SAFE_WORKFLOW_REASONS.has(v))?v:undefined;}
+function safeTrackingMeta(kind,t){if(!t||typeof t!=='object')return null;if(kind==='delay')return {etaPreset:typeof t.etaPreset==='string'?t.etaPreset:'none',note:typeof t.note==='string'?t.note:''};if(['tracking','correction'].includes(kind)&&typeof t.carrier==='string'&&typeof t.code==='string')return {carrier:t.carrier,code:t.code};return null;}
+function buildOrderHistory(order,operations,messages=[]){
+ const items=[],seen=new Set();
+ const push=entry=>{if(!entry?.id||seen.has(entry.id))return;seen.add(entry.id);items.push(entry);};
+ if(order&&order.method!=='manual_dashboard'&&(order.emailSentAt!=null&&order.emailSentAt!==''||order.emailAttemptAt!=null&&order.emailAttemptAt!==''||order.emailProviderId!=null&&order.emailProviderId!=='')){
+  const sentAt=safeTime(order.emailSentAt),attemptAt=safeTime(order.emailAttemptAt),providerId=safeProviderId(order.emailProviderId);
+  const status=sentAt!==null&&providerId?'accepted':sentAt!==null?'recorded_without_id':sentAt===null&&attemptAt!==null&&!providerId?'attempted_unconfirmed':'unknown';
+  push({id:'auto:'+order.id,source:'automatic_order',kind:'order_notification',status,at:sentAt??attemptAt??null,acceptedAt:sentAt,firstAttemptAt:attemptAt,providerId,mutableEventId:null,bodyRetained:false,idempotencyKey:'order-confirmation/'+order.id});
+ }
+ const legacy=operations?.paidEmail;
+ if(legacy&&typeof legacy==='object'&&legacy.status!=='dashboard_owned'){
+  const providerId=safeProviderId(legacy.providerId),acceptedAt=safeTime(legacy.acceptedAt),firstAttemptAt=safeTime(legacy.firstAttemptAt),createdAt=safeTime(legacy.createdAt),reason=safeReason(legacy.reviewReason);
+  const status=legacy.status==='accepted'?(providerId?'accepted':'recorded_without_id'):legacy.status==='pending'?'pending':legacy.status==='claimed'?'sending':['needs_review','ambiguous','failed','retryable'].includes(legacy.status)?legacy.status:'unknown';
+  push({id:'legacy_paid:'+(typeof legacy.eventId==='string'&&legacy.eventId?legacy.eventId:order?.id||'unknown'),source:'legacy_manual_paid',kind:'manual_paid_confirmation',status,at:acceptedAt??firstAttemptAt??createdAt??null,acceptedAt,firstAttemptAt,createdAt,providerId,...(reason?{reviewReason:reason}:{}),mutableEventId:null,bodyRetained:false});
+ }
+ for(const m of Array.isArray(messages)?messages:[]){
+  if(!m||typeof m.eventId!=='string'||!m.eventId)continue;
+  const providerId=safeProviderId(m.providerId),acceptedAt=safeTime(m.acceptedAt),approvedAt=safeTime(m.approvedAt),createdAt=safeTime(m.createdAt),firstAttemptAt=safeTime(m.firstAttemptAt),resolvedAt=safeTime(m.resolvedAt),nextAttemptAt=safeTime(m.nextAttemptAt),reason=safeReason(m.reviewReason),tracking=safeTrackingMeta(m.kind,m.tracking);
+  push({id:'dashboard:'+m.eventId,eventId:m.eventId,source:'dashboard',kind:m.kind,status:m.status,at:acceptedAt??resolvedAt??approvedAt??createdAt??null,acceptedAt,approvedAt,createdAt,firstAttemptAt,resolvedAt,resolved:!!(resolvedAt!==null||m.resolvedBy),...(nextAttemptAt!==null?{nextAttemptAt}:{}),...(Number.isSafeInteger(m.attempts)&&m.attempts>0?{attempts:m.attempts}:{}),providerId,...(reason?{reviewReason:reason}:{}),...(tracking?{tracking}:{}),mutableEventId:m.eventId,bodyRetained:false,idempotencyKey:'dashboard-customer/'+m.eventId});
+ }
+ return items.sort((a,b)=>(a.at===null&&b.at===null)?0:a.at===null?1:b.at===null?-1:b.at-a.at);
+}
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
 const fail=(message,status=409)=>{throw Object.assign(Error(message),{status})};
 const tag=(secret,id,m)=>crypto.createHmac('sha256',secret).update(JSON.stringify(['dashboard-customer/v1',id,m.eventId,m.version,m.kind,m.tracking,m.createdAt,m.expiresAt,m.orderDigest,m.digest,m.payload])).digest('hex');
@@ -13,6 +40,7 @@ const approvalTag=(secret,id,m)=>crypto.createHmac('sha256',secret).update(JSON.
 function delayInput(d){if(!d||typeof d!=='object'||Array.isArray(d)||!['none','3_5_business_days','1_week','1_2_weeks'].includes(d.etaPreset)||typeof d.note!=='string'||d.note.length>300)fail('Prazo ou nota inválidos.',400);return {etaPreset:d.etaPreset,note:d.note};}
 function eligibleKind(r,kind){eligible(r,kind==='tracking'||kind==='correction');if(kind==='delay'){const stages=r.order.fulfillmentMethod==='pickup'?['new','supplier_sent','supplier_accepted']:['new','supplier_sent','supplier_accepted','courier_accepted'];if(!stages.includes(r.operations.stage))fail('Atualização indisponível para esta encomenda.');}}
 function isDelayEligible(order,operations){try{eligibleKind({order,operations:operations||{}},'delay');return true;}catch{return false;}}
+function isTrackingEligible(order,operations){try{eligible({order,operations:operations||{}},true,false);return true;}catch{return false;}}
 function eligible(r,tracking=true,document=true){
  const o=r.order,p=r.operations;
  if(document)validateAmounts(o);
@@ -33,7 +61,7 @@ function workflow({store,secret,now=()=>Date.now(),provider}){
  const busy=r=>r.messages.some(m=>['queued','sending','retryable','ambiguous','needs_review'].includes(m.status));
  return {
   async previewContent(id,eventId){const r=await read(id),m=r.value.messages.find(m=>m.eventId===eventId);if(!m?.payload||!valid(secret,id,m)||m.status==='draft'&&(now()>=m.expiresAt||m.version!==r.value.version))fail('Pré-visualização expirada. Reveja novamente.',410);return JSON.parse(m.payload);},
-  async get(id){const {value:r}=await read(id);let delayEligible;try{eligibleKind(r,'delay');delayEligible=true}catch{delayEligible=false}return {delayEligible,order:r.order,operations:r.operations,version:r.version,receiptOwned:!!r.receiptOwner||r.messages.some(m=>m.kind==='receipt'),tracking:r.tracking,carriers:CARRIERS,audit:r.audit,messages:r.messages.map(m=>({eventId:m.eventId,kind:m.kind,status:m.status,digest:m.digest,tracking:m.tracking,createdAt:m.createdAt,approvedBy:m.approvedBy,approvedAt:m.approvedAt,firstAttemptAt:m.firstAttemptAt,acceptedAt:m.acceptedAt,providerId:m.providerId,attempts:m.attempts,nextAttemptAt:m.nextAttemptAt,reviewReason:m.reviewReason}))}} ,
+  async get(id){const {value:r}=await read(id);const delayEligible=isDelayEligible(r.order,r.operations),trackingEligible=isTrackingEligible(r.order,r.operations),messages=r.messages.map(m=>({eventId:m.eventId,kind:m.kind,status:m.status,digest:m.digest,tracking:m.tracking,createdAt:m.createdAt,approvedBy:m.approvedBy,approvedAt:m.approvedAt,firstAttemptAt:m.firstAttemptAt,acceptedAt:m.acceptedAt,resolvedAt:m.resolvedAt,resolved:!!(m.resolvedAt||m.resolvedBy),providerId:m.providerId,attempts:m.attempts,nextAttemptAt:m.nextAttemptAt,reviewReason:m.reviewReason}));return {delayEligible,trackingEligible,order:r.order,operations:r.operations,version:r.version,receiptOwned:!!r.receiptOwner||r.messages.some(m=>m.kind==='receipt'),tracking:r.tracking,carriers:CARRIERS,audit:r.audit,messages,history:buildOrderHistory(r.order,r.operations,r.messages)};} ,
   async record(id,input,by){const r=await read(id),v=structuredClone(r.value);admit(v);eligible(v,true,false);if(input.version!==v.version||busy(v))fail('Versão desatualizada ou envio por resolver.');
    if(!Object.hasOwn(CARRIERS,input.carrier)||typeof input.code!=='string'||! /^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$/.test(input.code))fail('Transportadora ou código inválido.',400);
    v.tracking={carrier:input.carrier,code:input.code.trim(),url:CARRIERS[input.carrier]};v.version++;audit(v,'record_tracking',by,{tracking:v.tracking});return write(id,r,v);
@@ -102,4 +130,4 @@ function workflow({store,secret,now=()=>Date.now(),provider}){
   }
  };
 }
-module.exports={workflow,CARRIERS,hash,isDelayEligible};
+module.exports={workflow,CARRIERS,hash,isDelayEligible,isTrackingEligible,buildOrderHistory};
