@@ -3,7 +3,7 @@
 // state is committed inside the existing operations object by a single R2 CAS.
 const resend=require('./resend-request.cjs');
 const crypto=require('node:crypto');
-const {workflow,hash}=require('./dashboard-tracking.cjs');
+const {workflow,hash,isSuperseded}=require('./dashboard-tracking.cjs');
 const security=require('./public-security.cjs');
 const {digestEntries}=require('./dashboard-customer-inventory.cjs');
 const ID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -29,6 +29,25 @@ function storeFor(env){const bucket=env.REVIEW_MEDIA;
    if(next.tracking)op.tracking=next.tracking.code;
    const body=JSON.stringify(op);if(Buffer.byteLength(body)>1500000)throw Object.assign(Error('Documento demasiado grande.'),{status:413});
    return !!await bucket.put('business-operations/'+id+'.json',body,{onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json',cacheControl:'private, no-store'}});
+  },
+  async archivePayload(id,eventId,digest,payload){
+   if(!ID.test(id)||!ID.test(eventId)||!/^[a-f0-9]{64}$/.test(digest||'')||typeof payload!=='string'||hash(payload)!==digest)throw Object.assign(Error('Arquivo inválido.'),{status:400});
+   const key='private/dashboard-customer-payload-archive/'+id+'/'+eventId+'/'+digest+'.json';
+   try{
+    await bucket.put(key,payload,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json',cacheControl:'private, no-store'}});
+    const check=await bucket.get(key);
+    if(!check||hash(await check.text())!==digest)throw Error('archive_mismatch');
+    return true;
+   }catch{
+    throw Object.assign(Error('Não foi possível arquivar o registo anterior com segurança.'),{status:503});
+   }
+  },
+  async readArchivedPayload(id,eventId,digest){
+   if(!ID.test(id)||!ID.test(eventId)||!/^[a-f0-9]{64}$/.test(digest||''))return null;
+   const key='private/dashboard-customer-payload-archive/'+id+'/'+eventId+'/'+digest+'.json';
+   const obj=await bucket.get(key);if(!obj)return null;
+   const text=await obj.text();
+   return hash(text)===digest?text:null;
   }
  };
 }
@@ -72,13 +91,16 @@ async function handle(request,env,by,id,action,options={}){
   const transport=typeof options.fetch==='function'?options.fetch:globalThis.fetch;
   const timeoutMs=Number.isFinite(options.timeoutMs)?options.timeoutMs:12000;
   const flow=service(env,{now}),url=new URL(request.url);
-  if(request.method==='GET'&&!action){const r=await flow.get(id),safe=require('./business-dashboard.cjs').safeOrder(r.order,{...r.operations,customerComms:{receiptOwner:r.receiptOwned?'dashboard-v1':null,messages:r.messages}},env),gate=await senderGate(env);return json({...r,order:safe,operations:safe.operations,senderEnabled:!!gate,receiptAvailable:!!gate&&env.DASHBOARD_CUSTOMER_RECEIPT_CUTOVER==='1'});}
+  if(request.method==='GET'&&!action){const r=await flow.get(id),safe=require('./business-dashboard.cjs').safeOrder(r.order,{...r.operations,customerComms:{receiptOwner:r.receiptOwned?'dashboard-v1':null,messages:r.messages}},env),gate=await senderGate(env);return json({...r,manualResendEligible:!!gate&&r.manualResendEligible,manualResendBlockers:gate?r.manualResendBlockers:[],order:safe,operations:safe.operations,senderEnabled:!!gate,receiptAvailable:!!gate&&env.DASHBOARD_CUSTOMER_RECEIPT_CUTOVER==='1'});}
   if(request.method!=='POST'||!['record','preview','approve','resolve'].includes(action)||request.headers.get('Origin')!==url.origin||request.headers.get('Content-Type')?.split(';')[0]!=='application/json')return json({error:'Pedido inválido.'},403);
   if(Number(request.headers.get('Content-Length')||0)>4096)return json({error:'Pedido demasiado grande.'},413);
   const raw=await request.text();if(Buffer.byteLength(raw)>4096)return json({error:'Pedido demasiado grande.'},413);let input;try{input=JSON.parse(raw)}catch{return json({error:'JSON inválido.'},400)};
   if(!input||typeof input!=='object'||Array.isArray(input))return json({error:'Pedido inválido.'},400);
   await security.take(env,'dashboard-customer:global:day',300,86400000,now());
   await security.take(env,'dashboard-customer:'+by+':'+id,action==='preview'?30:100,86400000,now());
+  if(action==='preview'&&input.resendOverride!==undefined){
+   if(!await senderGate(env))return json({error:'Envio suspenso. Não é possível preparar um reenvio enquanto o serviço estiver inativo.'},409);
+  }
   if(action==='preview'&&input.kind==='receipt'){
    const r=await flow.get(id),legacy=r.operations.paidEmail;if(legacy&&!(r.receiptOwned&&legacy.status==='dashboard_owned'&&legacy.owner==='dashboard-v1'))return json({error:'O email anterior requer revisão; não duplique a confirmação.'},409);
    if(env.DASHBOARD_CUSTOMER_RECEIPT_CUTOVER!=='1'||!await senderGate(env))return json({error:'Use a confirmação de pagamento existente. O novo resumo aguarda ativação e cutover explícitos.'},409);
@@ -113,8 +135,10 @@ async function handle(request,env,by,id,action,options={}){
 }
 async function inventory(env,{cursor}={}){
  const page=await env.REVIEW_MEDIA.list({prefix:'business-operations/',limit:50,...(cursor?{cursor}:{})}),entries=[];
+ let secret=null;try{secret=signingKey(env);}catch{}
  for(const item of page.objects){if(!item.key.startsWith('business-operations/')||!item.key.endsWith('.json'))continue;const id=item.key.slice('business-operations/'.length,-5);if(!ID.test(id))continue;const op=await read(env.REVIEW_MEDIA,item.key);
-  for(const m of op?.value.customerComms?.messages||[])if(active(m))entries.push({channel:'dashboard',id,eventId:m.eventId,status:m.status,digest:m.digest||null,approvedAt:m.approvedAt||null,leaseExpiresAt:m.leaseExpiresAt||null,firstAttemptAt:m.firstAttemptAt||null,reviewReason:m.reviewReason||null,reconciliationRequired:['ambiguous','needs_review'].includes(m.status)||m.status==='sending'&&(!Number.isFinite(m.leaseExpiresAt)||Date.now()>=m.leaseExpiresAt)});
+  const msgs=op?.value.customerComms?.messages||[];
+  for(const m of msgs)if(active(m)){const sup=secret?isSuperseded(secret,id,{messages:msgs},m):false;entries.push({channel:'dashboard',id,eventId:m.eventId,status:m.status,digest:m.digest||null,approvedAt:m.approvedAt||null,leaseExpiresAt:m.leaseExpiresAt||null,firstAttemptAt:m.firstAttemptAt||null,reviewReason:m.reviewReason||null,...(sup?{supersededBy:m.supersededBy.eventId}:{}),reconciliationRequired:!sup&&(['ambiguous','needs_review'].includes(m.status)||m.status==='sending'&&(!Number.isFinite(m.leaseExpiresAt)||Date.now()>=m.leaseExpiresAt))});}
   const p=op?.value.paidEmail;if(p&&['pending','claimed','needs_review','ambiguous'].includes(p.status))entries.push({channel:'legacy_paid',id,eventId:p.eventId||null,status:p.status,digest:p.payloadDigest||null,createdAt:p.createdAt||null,leaseExpiresAt:p.expiresAt||null,reconciliationRequired:['needs_review','ambiguous'].includes(p.status)||p.status==='claimed'&&(!Number.isFinite(Date.parse(p.expiresAt))||Date.now()>=Date.parse(p.expiresAt))});
  }
  return {schemaVersion:1,kind:'dashboard-customer-inventory-page',hashScope:'page-only-not-activation',canonicalization:'sorted-object-keys-v1',requestedCursor:cursor||null,entries,cursor:page.truncated?page.cursor:null,pageDigest:digestEntries(entries)};

@@ -21,6 +21,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { buildManifest } = require('../backend/dashboard-customer-inventory.cjs');
 const { COOKIE } = require('../backend/management-auth.cjs');
+const { workflow: trackingWorkflow } = require('../backend/dashboard-tracking.cjs');
+const { memoryStore } = require('./helpers/dashboard-synthetic.cjs');
+const DEMO_SECRET_RAW = 'synthetic-local-demo-secret-32-characters';
+const DEMO_SIGNING_KEY = crypto.createHmac('sha256', DEMO_SECRET_RAW).update('asheerah/dashboard-customer/v1').digest('hex');
 
 const ROOT = path.resolve(__dirname, '..');
 function makeTempDir(prefix) {
@@ -110,7 +114,7 @@ function bundleActualWorker(wranglerBin, outDir) {
   return fs.readFileSync(entry, 'utf8');
 }
 
-function syntheticFixtures() {
+async function syntheticFixtures() {
   const mk = (id, { name, email, fulfillmentMethod, fulfillmentAddress, stage, method = 'stripe', status = 'paid', extraOrder = {}, extraOp = null, noOp = false }) => {
     const order = {
       version: 1,
@@ -258,35 +262,40 @@ function syntheticFixtures() {
       stage: 'courier_accepted',
       extraOrder: { discountCents: undefined },
     }),
-    mk(IDS.deliveryTrackingBlockedAmbiguous, {
-      name: 'Kátia Bloqueada (Sintético)',
-      email: 'tracking-blocked@example.invalid',
-      fulfillmentMethod: 'delivery',
-      fulfillmentAddress: 'Rua Fictícia 90, Lisboa, PT',
-      stage: 'courier_accepted',
-      extraOp: {
-        version: 2,
-        tracking: 'SYNTHETIC-OLD-AMBIG',
-        customerComms: {
-          schema: 1,
-          receiptOwner: null,
-          tracking: { carrier: 'DHL', code: 'SYNTHETIC-OLD-AMBIG', url: 'https://www.dhl.com/pt-en/home/tracking.html' },
-          messages: [{
-            eventId: '00000000-0000-4000-8000-00000000ab22',
-            kind: 'tracking',
-            status: 'ambiguous',
-            tracking: { carrier: 'DHL', code: 'SYNTHETIC-OLD-AMBIG', url: 'https://www.dhl.com/pt-en/home/tracking.html' },
-            version: 1,
-            createdAt: Date.parse('2026-12-08T16:56:00Z'),
-            approvedAt: Date.parse('2026-12-08T16:56:25.568Z'),
-            firstAttemptAt: Date.parse('2026-12-08T17:01:01.905Z'),
-            attempts: 1,
-            digest: 'a'.repeat(64),
-          }],
-          audit: [{ action: 'attempt', by: 'server', at: '2026-12-08T17:01:01.905Z', eventId: '00000000-0000-4000-8000-00000000ab22' }],
+    await (async () => {
+      const base = mk(IDS.deliveryTrackingBlockedAmbiguous, {
+        name: 'Kátia Bloqueada (Sintético)',
+        email: 'tracking-blocked@example.invalid',
+        fulfillmentMethod: 'delivery',
+        fulfillmentAddress: 'Rua Fictícia 90, Lisboa, PT',
+        stage: 'courier_accepted',
+      });
+      // Seed with a genuinely v1-sealed + approval-sealed ~866KB ambiguous tracking attempt
+      // matching live #EB0A8E20 structure so S1 archive-before-CAS and chained manual resends run end-to-end.
+      const seedStore = memoryStore({
+        version: 0, order: base.order, operations: base.op, tracking: null, messages: [], audit: [],
+      });
+      const seedFlow = trackingWorkflow({
+        store: seedStore, secret: DEMO_SIGNING_KEY, now: () => Date.parse('2026-12-08T16:56:00Z'),
+        provider: async () => ({ status: 'ambiguous', reason: 'unexpected_redirect', httpStatus: 302 }),
+      });
+      await seedFlow.record(base.order.id, { version: 0, carrier: 'DHL', code: 'SYNTHETIC-OLD-AMBIG' }, OPERATOR_EMAIL);
+      const p = await seedFlow.preview(base.order.id, { version: 1, kind: 'tracking' }, OPERATOR_EMAIL);
+      await seedFlow.approve(base.order.id, { eventId: p.eventId, version: p.version, digest: p.digest, key: 'a'.repeat(48), acknowledged: true }, OPERATOR_EMAIL);
+      await seedFlow.deliver(base.order.id, { eventId: p.eventId });
+      const seeded = (await seedStore.read(base.order.id)).value;
+      return {
+        order: base.order,
+        op: {
+          ...seeded.operations,
+          version: seeded.version,
+          tracking: seeded.tracking.code,
+          customerComms: {
+            schema: 1, receiptOwner: null, tracking: seeded.tracking, messages: seeded.messages, audit: seeded.audit,
+          },
         },
-      },
-    }),
+      };
+    })(),
   ];
 }
 
@@ -359,6 +368,17 @@ async function createIsolatedRuntime({ sendEnabled = true, bundleCode, compat, M
                 // Simulates unexpected 302 redirect (must NOT be followed; becomes ambiguous + unexpected_redirect)
                 return new Response(null, { status: 302, headers: { Location: 'https://blocked-redirect.invalid/steal' } });
               }
+              if (recipient === 'tracking-blocked@example.invalid') {
+                // 1st manual resend returns 302 (tests ambiguous resend chain); 2nd+ returns 200 accepted
+                const priorForBlocked = outboundCalls.filter(c => c.recipient === 'tracking-blocked@example.invalid').length;
+                if (priorForBlocked === 1) {
+                  return new Response(null, { status: 302, headers: { Location: 'https://blocked-redirect.invalid/resend-chain' } });
+                }
+                return new Response(
+                  JSON.stringify({ id: 'synthetic-demo-resend-accepted-' + priorForBlocked }),
+                  { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+              }
               const tag = recipient.startsWith('pickup') ? 'pickup' : 'delivery';
               return new Response(
                 JSON.stringify({ id: 'synthetic-demo-' + tag + '-' + outboundCalls.length }),
@@ -372,7 +392,7 @@ async function createIsolatedRuntime({ sendEnabled = true, bundleCode, compat, M
   });
 
   const bucket = await mf.getR2Bucket('REVIEW_MEDIA');
-  for (const { order, op } of syntheticFixtures()) {
+  for (const { order, op } of await syntheticFixtures()) {
     await bucket.put('business-orders/' + order.id + '.json', JSON.stringify(order));
     if (op) await bucket.put('business-operations/' + order.id + '.json', JSON.stringify(op));
   }
@@ -599,17 +619,73 @@ async function runCheck() {
       });
       assert.equal(badPrev.status, 409);
 
-      // 13. Pre-existing ambiguous tracking record blocks new record/preview (409) without resending
+      // 13. Pre-existing ambiguous tracking record blocks generic record/preview (409),
+      // then exercises S1 archive-before-CAS + chained same-code manual resend (ambiguous -> accepted)
+      const ambGet0 = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email`);
+      assert.equal(ambGet0.status, 200);
+      assert.equal(ambGet0.data.manualResendEligible, true);
+      assert.equal(ambGet0.data.manualResendBlockers.length, 1);
+      const oldEventId = ambGet0.data.manualResendBlockers[0];
       const ambRec = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email/record`, {
-        version: 2, carrier: 'DHL', code: 'SYNTHETIC-NEW',
+        version: ambGet0.data.version, carrier: 'DHL', code: 'SYNTHETIC-NEW',
       });
       assert.equal(ambRec.status, 409);
       assert.equal(active.outboundCalls.length, callsBeforeEdges);
+
+      // Same-code manual resend #1 -> archives old payload under 1.5MB cap, intercepted 302 -> ambiguous chain
+      const resendPrev1 = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email/preview`, {
+        version: ambGet0.data.version, kind: 'tracking',
+        resendOverride: { duplicateRiskAcknowledged: true, sourceEventIds: [oldEventId], carrier: 'DHL', code: 'SYNTHETIC-OLD-AMBIG' },
+      });
+      assert.equal(resendPrev1.status, 200);
+      // Old archived PDF remains readable via authenticated preview route
+      const oldArchivedPdf = await active.mf.dispatchFetch(
+        `https://${ORIGIN_HOST}/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email/previews/${oldEventId}/pdf`,
+        { method: 'GET', headers: { Cookie: `${COOKIE}=${token}` } }
+      );
+      assert.equal(oldArchivedPdf.status, 200);
+      assert.match(oldArchivedPdf.headers.get('content-type') || '', /application\/pdf/i);
+      const resendApp1 = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email/approve`, {
+        eventId: resendPrev1.data.eventId, version: resendPrev1.data.version, digest: resendPrev1.data.digest,
+        key: 'f'.repeat(48), acknowledged: true, duplicateRiskAcknowledged: true, sourceEventIds: [oldEventId],
+      });
+      assert.equal(resendApp1.status, 200);
+      assert.equal(resendApp1.data.status, 'ambiguous');
+
+      // Now 2 blockers exist; partial sourceEventIds rejected (409)
+      const ambGet1 = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email`);
+      assert.equal(ambGet1.data.manualResendBlockers.length, 2);
+      const partialResend = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email/preview`, {
+        version: ambGet1.data.version, kind: 'tracking',
+        resendOverride: { duplicateRiskAcknowledged: true, sourceEventIds: [oldEventId], carrier: 'DHL', code: 'SYNTHETIC-OLD-AMBIG' },
+      });
+      assert.equal(partialResend.status, 409);
+
+      // Same-code manual resend #2 binding BOTH blockers -> accepted -> supersedes BOTH ancestors while keeping status='ambiguous'
+      const resendPrev2 = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email/preview`, {
+        version: ambGet1.data.version, kind: 'tracking',
+        resendOverride: { duplicateRiskAcknowledged: true, sourceEventIds: ambGet1.data.manualResendBlockers, carrier: 'DHL', code: 'SYNTHETIC-OLD-AMBIG' },
+      });
+      assert.equal(resendPrev2.status, 200);
+      const resendApp2 = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email/approve`, {
+        eventId: resendPrev2.data.eventId, version: resendPrev2.data.version, digest: resendPrev2.data.digest,
+        key: '1'.repeat(48), acknowledged: true, duplicateRiskAcknowledged: true, sourceEventIds: ambGet1.data.manualResendBlockers,
+      });
+      assert.equal(resendApp2.status, 200);
+      assert.equal(resendApp2.data.status, 'accepted');
+      const ambGet2 = await active.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email`);
+      assert.equal(ambGet2.data.manualResendEligible, false);
+      for (const ancId of ambGet1.data.manualResendBlockers) {
+        const anc = ambGet2.data.messages.find(m => m.eventId === ancId);
+        assert.equal(anc.status, 'ambiguous');
+        assert.equal(anc.superseded, true);
+        assert.equal(anc.supersededBy, resendPrev2.data.eventId);
+      }
     } finally {
       await active.dispose();
     }
 
-    // 2. No-send mode: preview works, server rejects approve with 409, zero outbound calls
+    // 2. No-send mode: preview works, server rejects approve & resend override preview with 409, zero outbound calls
     const noSend = await createIsolatedRuntime({ sendEnabled: false, bundleCode, compat, Miniflare });
     try {
       const token = await noSend.mintSessionToken();
@@ -624,6 +700,13 @@ async function runCheck() {
         eventId: prev.data.eventId, version: prev.data.version, digest: prev.data.digest, key: 'd'.repeat(48), acknowledged: true,
       });
       assert.equal(blocked.status, 409);
+      const ambOff = await noSend.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email`);
+      assert.equal(ambOff.data.manualResendEligible, false);
+      const ambOffPrev = await noSend.api(token, `/management-api/orders/${IDS.deliveryTrackingBlockedAmbiguous}/customer-email/preview`, {
+        version: ambOff.data.version, kind: 'tracking',
+        resendOverride: { duplicateRiskAcknowledged: true, sourceEventIds: [ambOff.data.messages[0].eventId], carrier: 'DHL', code: 'SYNTHETIC-OLD-AMBIG' },
+      });
+      assert.equal(ambOffPrev.status, 409);
       assert.equal(noSend.outboundCalls.length, 0);
     } finally {
       await noSend.dispose();
@@ -649,6 +732,8 @@ async function runCheck() {
         'tracking-unsupported-glyph-422',
         'tracking-invalid-amounts-preview-blocked-record-preserved',
         'tracking-ambiguous-blocker-409',
+        'tracking-manual-resend-s1-archive-chained-ambiguous-then-accepted',
+        'tracking-manual-resend-sender-off-409',
       ],
     }, null, 2));
   } finally {
@@ -741,8 +826,8 @@ async function runServe(noSend, port) {
     console.log(`  - #0000DE19 (Inês Incompleta · pending_checkout) -> empty history state`);
     console.log(`  - #0000DE20 (Łukasz Glyph · delivery courier_accepted) -> internal record OK, PDF preview explicit 422`);
     console.log(`  - #0000DE21 (Joana Valores · delivery courier_accepted) -> trackingPreviewEligible=false, internal record OK`);
-    console.log(`  - #0000DE22 (Kátia Bloqueada · delivery courier_accepted) -> pre-existing ambiguous tracking blocker (disabled form + support entry)`);
-    console.log('Key UI selectors: #openDelayEmail, #openTrackingEmail, #openEmailHistory, #customerDelayEta, #customerDelayNote, #customerDelaySubmit, #customerCarrier, #customerCode, #customerTrackingSubmit, #customerPdf, #customerAck, #customerApprove, #customerNotice, #customerBlocker, #customerBlockerSupport, #customerMessages, #customerHtmlDetails, #customerSupportDetails');
+    console.log(`  - #0000DE22 (Kátia Bloqueada · delivery courier_accepted) -> real sealed ~866KB ambiguous tracking blocker; 1st manual resend -> 302 ambiguous chain, 2nd manual resend -> accepted superseding both`);
+    console.log('Key UI selectors: #openDelayEmail, #openTrackingEmail, #openEmailHistory, #customerDelayEta, #customerDelayNote, #customerDelaySubmit, #customerCarrier, #customerCode, #customerTrackingSubmit, #customerResendOpen, #customerResendSection, #customerResendRiskAck, #customerResendCarrier, #customerResendCode, #customerResendPreview, #customerReviewRiskBanner, #customerPdf, #customerAck, #customerApprove, #customerNotice, #customerBlocker, #customerBlockerSupport, #customerMessages, #customerHtmlDetails, #customerSupportDetails');
     console.log('Press Ctrl+C to stop.\n');
   });
 

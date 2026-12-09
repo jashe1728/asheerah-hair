@@ -1,8 +1,9 @@
 'use strict';
 // Existing dashboard controller supplies its authenticated API and lock handling.
 window.AHCustomerEmail=(()=>{
- const $=id=>document.getElementById(id);let context=null,generation=0,review=null,key=null,revision=0,pollTimer=null,pollCount=0,pollEpoch=0,refreshSeq=0,inFlightGets=0,pendingAutoPollEpoch=null,trackingDirty=false,pdfBusy=false;
+ const $=id=>document.getElementById(id);let context=null,generation=0,review=null,key=null,revision=0,pollTimer=null,pollCount=0,pollEpoch=0,refreshSeq=0,inFlightGets=0,pendingAutoPollEpoch=null,trackingDirty=false,resendDirty=false,pdfBusy=false;
  const ACTIVE=['queued','sending','retryable','ambiguous','needs_review'];
+ const isActiveBlocker=m=>ACTIVE.includes(m?.status)&&!m?.superseded;
  const ETA_LABELS={none:'Sem prazo estimado','3_5_business_days':'3–5 dias úteis','1_week':'1 semana','1_2_weeks':'1–2 semanas'};
  const REASON_PT={
   transport_error:'Falha de ligação ao serviço de e-mail; resultado por confirmar.',
@@ -22,7 +23,8 @@ window.AHCustomerEmail=(()=>{
   sealed_payload_invalid:'Falha na verificação de integridade do envio aprovado.',
   retry_window_expired:'A janela automática de 23 horas expirou; verificar no fornecedor.',
   lease_expired:'A reserva de envio expirou antes de concluir; verificar no fornecedor.',
-  payload_mismatch:'O conteúdo selado não corresponde à aprovação original.'
+  payload_mismatch:'O conteúdo selado não corresponde à aprovação original.',
+  resend_override_invalidated:'O estado de envio da encomenda mudou antes do reenvio; verifica o histórico.'
  };
  function reasonText(code){
   if(!code||typeof code!=='string')return '';
@@ -77,15 +79,15 @@ window.AHCustomerEmail=(()=>{
    return (isDefiniteRejection(r.reviewReason)?'Rejeitado pelo serviço de e-mail. ':'Não enviado. ')+(why||'');
   }
   if(r.status==='needs_review'&&!wasAttempted(r))return 'Não enviado · requer revisão.'+(why?' '+why:'');
-  if(r.status==='ambiguous'||r.status==='needs_review')return 'Não foi possível confirmar · pedir apoio.'+(why?' '+why:'')+' Verifica no fornecedor antes de tentar outro envio.';
+  if(r.status==='ambiguous'||r.status==='needs_review')return 'Não foi possível confirmar · pedir apoio.'+(why?' '+why:'')+' Não repitas automaticamente; consulta o histórico e as opções disponíveis.';
   return statusLabel(r);
  }
  const text=(id,value)=>{const el=$(id);if(el)el.textContent=value;};
  const setHidden=(id,value)=>{const el=$(id);if(el)el.hidden=value;};
  function stopPoll(){pollEpoch++;pendingAutoPollEpoch=null;if(pollTimer){clearTimeout(pollTimer);pollTimer=null;}pollCount=0;}
- function clearReview(){revision++;review=null;key=null;setHidden('customerReview',true);if($('customerHtmlDetails'))$('customerHtmlDetails').open=false;if($('customerAck'))$('customerAck').checked=false;if($('customerApprove'))$('customerApprove').disabled=true;$('customerHtml')?.removeAttribute('src');$('customerPdf')?.removeAttribute('href');text('customerText','');}
+ function clearReview(){revision++;review=null;key=null;setHidden('customerReview',true);setHidden('customerReviewRiskBanner',true);if($('customerHtmlDetails'))$('customerHtmlDetails').open=false;if($('customerAck'))$('customerAck').checked=false;if($('customerApprove')){$('customerApprove').disabled=true;$('customerApprove').textContent='Confirmar e enviar agora';}$('customerHtml')?.removeAttribute('src');$('customerPdf')?.removeAttribute('href');text('customerText','');}
  function focusNotice(){const el=$('customerNotice');el?.scrollIntoView?.({block:'start'});el?.focus?.({preventScroll:true});}
- function reset(){stopPoll();generation++;refreshSeq++;inFlightGets=0;context=null;trackingDirty=false;pdfBusy=false;clearReview();$('customerEmailDialog')?.close();for(const id of ['customerMessages','customerAudit','customerRecipient','customerNotice','customerSaved','customerSubject','customerHeading','customerSender','customerBlocker'])text(id,'');for(const id of ['customerCode','customerEvidence','customerProviderId','customerDelayNote']){const el=$(id);if(el)el.value='';}if($('customerDelayEta'))$('customerDelayEta').value='none';setHidden('customerBlocker',true);setHidden('customerBlockerSupportWrap',true);setHidden('customerResolve',true);if($('customerResolveAck'))$('customerResolveAck').checked=false;if($('customerSupportDetails'))$('customerSupportDetails').open=false;for(const id of ['customerCarrier','customerCode','customerTrackingSubmit']){const el=$(id);if(el)el.disabled=false;}}
+ function reset(){stopPoll();generation++;refreshSeq++;inFlightGets=0;context=null;trackingDirty=false;resendDirty=false;pdfBusy=false;clearReview();$('customerEmailDialog')?.close();for(const id of ['customerMessages','customerAudit','customerRecipient','customerNotice','customerSaved','customerSubject','customerHeading','customerSender','customerBlocker'])text(id,'');for(const id of ['customerCode','customerResendCode','customerEvidence','customerProviderId','customerDelayNote']){const el=$(id);if(el)el.value='';}if($('customerDelayEta'))$('customerDelayEta').value='none';setHidden('customerBlocker',true);setHidden('customerBlockerSupportWrap',true);setHidden('customerBlockerSupport',true);setHidden('customerResendOpen',true);setHidden('customerResendSection',true);if($('customerResendRiskAck'))$('customerResendRiskAck').checked=false;if($('customerResendPreview'))$('customerResendPreview').disabled=true;setHidden('customerResolve',true);if($('customerResolveAck'))$('customerResolveAck').checked=false;if($('customerSupportDetails'))$('customerSupportDetails').open=false;for(const id of ['customerCarrier','customerCode','customerTrackingSubmit']){const el=$(id);if(el)el.disabled=false;}}
  function message(error){text('customerNotice',error?.message||String(error));}
  async function call(action,input){const token=generation,result=await context.api('orders/'+encodeURIComponent(context.id)+'/customer-email'+(action?'/'+action:''),input);if(token!==generation)throw Error('Sessão ou encomenda alterada.');return result;}
  function trackedStrength(m){
@@ -148,12 +150,15 @@ window.AHCustomerEmail=(()=>{
    const box=document.createElement('div');box.className='customer-msg';
    const title=document.createElement('p');
    const uncertainDraft=m.status==='draft'&&context.pendingAckEventId&&(m.eventId===context.pendingAckEventId||m.mutableEventId===context.pendingAckEventId);
-   title.textContent=kindLabel(m.kind)+' · '+(uncertainDraft?'Por confirmar após falha de ligação (revisão ainda em rascunho)':statusLabel(m));
+   const supersededLabel=m.superseded&&m.supersededBy?'Não foi possível confirmar · substituído por reenvio manual':null;
+   title.textContent=kindLabel(m.kind)+' · '+(uncertainDraft?'Por confirmar após falha de ligação (revisão ainda em rascunho)':(supersededLabel||statusLabel(m)));
    box.append(title);
    const metaParts=[];
    const when=fmt(m.at??m.acceptedAt??m.resolvedAt??m.approvedAt??m.createdAt);
    metaParts.push(when||'Data indisponível');
    if(uncertainDraft)metaParts.push('Aguarda confirmação antes de tentar novamente.');
+   if(m.superseded&&m.supersededBy)metaParts.push('Reenvio posterior: '+m.supersededBy.slice(0,8));
+   if(Array.isArray(m.resendOf)&&m.resendOf.length)metaParts.push('Reenvio manual apesar de tentativa anterior por confirmar');
    if(m.kind==='delay'&&m.tracking){const eta=ETA_LABELS[m.tracking.etaPreset];if(eta)metaParts.push(eta);if(m.tracking.note)metaParts.push('Nota: '+m.tracking.note);}
    if(['tracking','correction'].includes(m.kind)&&m.tracking?.code)metaParts.push(m.tracking.carrier+' · '+m.tracking.code);
    if(m.status==='accepted')metaParts.push((m.providerId?'ID: '+m.providerId+' · ':'')+'Entrega na caixa de entrada ainda não confirmada.');
@@ -251,19 +256,44 @@ window.AHCustomerEmail=(()=>{
    if(r.tracking)codeEl.value=r.tracking.code;
    else codeEl.value=p.tracking||'';
   }
-  const blocker=(r.messages||[]).find(m=>ACTIVE.includes(m.status));
+  const resendCarrierEl=$('customerResendCarrier'),resendCodeEl=$('customerResendCode');
+  if(resendCarrierEl){
+   const prevResendCarrier=resendCarrierEl.value,keys=Object.keys(r.carriers||{});
+   const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Escolhe a transportadora…';
+   resendCarrierEl.replaceChildren(placeholder,...keys.map(c=>{const opt=document.createElement('option');opt.value=c;opt.textContent=c;return opt}));
+   if(resendDirty&&prevResendCarrier&&keys.includes(prevResendCarrier))resendCarrierEl.value=prevResendCarrier;
+   else if(!resendDirty&&r.tracking&&keys.includes(r.tracking.carrier))resendCarrierEl.value=r.tracking.carrier;
+   else resendCarrierEl.value='';
+  }
+  if(resendCodeEl&&!resendDirty){
+   if(r.tracking)resendCodeEl.value=r.tracking.code;
+   else resendCodeEl.value=p.tracking||'';
+  }
+  const blocker=(r.messages||[]).find(isActiveBlocker);
   setHidden('customerDelaySection',historyMode||trackingMode||r.delayEligible!==true);
   const trackingLocked=!!blocker;
   for(const id of ['customerCarrier','customerCode','customerTrackingSubmit']){const el=$(id);if(el)el.disabled=trackingLocked;}
   if($('customerTrackingSubmit'))$('customerTrackingSubmit').textContent=!previewAllowed&&shippingReady&&!blocker?'Guardar código internamente':'Guardar e rever email';
+  const canManualResend=!delayMode&&!historyMode&&r.manualResendEligible===true&&r.senderEnabled===true&&Array.isArray(r.manualResendBlockers)&&r.manualResendBlockers.length>0;
   setHidden('customerBlockerSupportWrap',true);
+  setHidden('customerBlockerSupport',true);
+  setHidden('customerResendOpen',true);
+  if(!canManualResend){
+   setHidden('customerResendSection',true);
+   if($('customerResendRiskAck'))$('customerResendRiskAck').checked=false;
+   if($('customerResendPreview'))$('customerResendPreview').disabled=true;
+  }else if($('customerResendPreview')){
+   $('customerResendPreview').disabled=!$('customerResendRiskAck')?.checked;
+  }
   if(blocker){
    const why=reasonText(blocker.reviewReason);
    const uncertain=['ambiguous','needs_review'].includes(blocker.status);
    const kindName=kindLabel(blocker.kind);
-   text('customerBlocker',(uncertain?'Existe um envio anterior por confirmar ('+kindName+') nesta encomenda. Verifica o estado no histórico e os detalhes de suporte antes de tentar outro envio.':'Já existe um envio em curso ou na fila ('+kindName+') nesta encomenda. Aguarda ou atualiza o estado antes de continuar.')+(why?' '+why:''));
+   text('customerBlocker',(uncertain?(canManualResend?'Existe um envio anterior por confirmar ('+kindName+') nesta encomenda. Verifica o estado no histórico e nos detalhes de suporte, ou usa «Reenviar mesmo sem confirmação» se aceitares o risco de email duplicado.':'Existe um envio anterior por confirmar ('+kindName+') nesta encomenda. Não repitas automaticamente; consulta o histórico e os detalhes de suporte.'):'Já existe um envio em curso ou na fila ('+kindName+') nesta encomenda. Aguarda ou atualiza o estado antes de continuar.')+(why?' '+why:''));
    setHidden('customerBlocker',false);
-   setHidden('customerBlockerSupportWrap',!uncertain);
+   setHidden('customerResendOpen',!canManualResend);
+   setHidden('customerBlockerSupport',!uncertain);
+   setHidden('customerBlockerSupportWrap',!(uncertain||canManualResend));
   }else if(delayMode&&r.delayEligible!==true){
    text('customerBlocker','Esta encomenda não permite enviar aviso de atraso no estado atual.');
    setHidden('customerBlocker',false);
@@ -350,8 +380,9 @@ window.AHCustomerEmail=(()=>{
    finally{
     if(activeToken===token)activeToken=null;
     if(button&&button.id!=='customerApprove'&&token===generation){
-     const keepBlocked=button.id==='customerTrackingSubmit'&&context?.state&&(context.state.messages||[]).some(m=>ACTIVE.includes(m.status));
-     button.disabled=!!keepBlocked;
+     const keepBlocked=button.id==='customerTrackingSubmit'&&context?.state&&(context.state.messages||[]).some(isActiveBlocker);
+     const keepResend=button.id==='customerResendPreview'&&(!$('customerResendRiskAck')?.checked||!context?.state?.manualResendEligible||!context?.state?.senderEnabled);
+     button.disabled=!!(keepBlocked||keepResend);
     }
    }
   };
@@ -363,7 +394,49 @@ window.AHCustomerEmail=(()=>{
    if($('customerSupportDetails'))$('customerSupportDetails').open=true;
    $('customerMessages')?.scrollIntoView?.({block:'start'});
   };
-  if($('customerTrackingForm'))$('customerTrackingForm').onsubmit=run(async(_,token)=>{clearReview();const blocked=(context.state.messages||[]).find(m=>ACTIVE.includes(m.status));if(blocked){message(['ambiguous','needs_review'].includes(blocked.status)?'O resultado anterior é incerto. Verifica no fornecedor antes de tentar outro envio.':'Já existe um envio em curso ou na fila. Atualiza o estado antes de continuar.');return;}const carrier=$('customerCarrier').value,code=$('customerCode').value.trim(),saved=context.state.tracking;if(!carrier){message('Escolhe a transportadora antes de continuar.');focusNotice();return;}if(/^https?:\/\//i.test(code)){message('Introduz apenas o código de seguimento (sem link/URL).');focusNotice();return;}let r=context.state;
+  if($('customerResendOpen'))$('customerResendOpen').onclick=()=>{
+   if(!context?.state?.manualResendEligible||!context?.state?.senderEnabled)return;
+   clearReview();
+   if($('customerResendRiskAck'))$('customerResendRiskAck').checked=false;
+   if($('customerResendPreview'))$('customerResendPreview').disabled=true;
+   setHidden('customerResendSection',false);
+   $('customerResendSection')?.scrollIntoView?.({block:'start'});
+  };
+  if($('customerResendCancel'))$('customerResendCancel').onclick=()=>{
+   resendDirty=false;
+   if($('customerResendRiskAck'))$('customerResendRiskAck').checked=false;
+   if($('customerResendPreview'))$('customerResendPreview').disabled=true;
+   setHidden('customerResendSection',true);
+   clearReview();
+  };
+  if($('customerResendRiskAck'))$('customerResendRiskAck').onchange=()=>{
+   if($('customerResendPreview'))$('customerResendPreview').disabled=!$('customerResendRiskAck').checked||!context?.state?.manualResendEligible||!context?.state?.senderEnabled;
+  };
+  $('customerResendCode')?.addEventListener('input',()=>{resendDirty=true;clearReview();});
+  $('customerResendCarrier')?.addEventListener('change',()=>{resendDirty=true;clearReview();});
+  if($('customerResendForm'))$('customerResendForm').onsubmit=run(async(_,token)=>{
+   clearReview();
+   const st=context?.state;
+   if(!st?.manualResendEligible||!st?.senderEnabled||!Array.isArray(st.manualResendBlockers)||!st.manualResendBlockers.length){
+    message('O reenvio manual não está disponível para esta encomenda. Atualiza o estado.');focusNotice();return;
+   }
+   if(!$('customerResendRiskAck')?.checked){
+    message('Confirma primeiro que compreendes o risco de email duplicado.');focusNotice();return;
+   }
+   const carrier=$('customerResendCarrier')?.value||'',code=($('customerResendCode')?.value||'').trim();
+   if(!carrier){message('Escolhe a transportadora antes de continuar.');focusNotice();return;}
+   if(!code){message('Introduz o código de seguimento antes de continuar.');focusNotice();return;}
+   if(/^https?:\/\//i.test(code)){message('Introduz apenas o código de seguimento (sem link/URL).');focusNotice();return;}
+   const prior=(st.messages||[]).filter(m=>['tracking','correction'].includes(m.kind)&&m.status==='accepted').at(-1);
+   const kind=prior&&(prior.tracking?.carrier!==carrier||prior.tracking?.code!==code)?'correction':'tracking';
+   try{
+    await preview(kind,null,{duplicateRiskAcknowledged:true,sourceEventIds:st.manualResendBlockers,carrier,code});
+   }catch(e){
+    if(token!==generation||!context)return;
+    message('Não foi possível abrir a revisão do reenvio. Nenhum email foi aprovado. '+(e.message||e));focusNotice();
+   }
+  });
+  if($('customerTrackingForm'))$('customerTrackingForm').onsubmit=run(async(_,token)=>{clearReview();const blocked=(context.state.messages||[]).find(isActiveBlocker);if(blocked){message(['ambiguous','needs_review'].includes(blocked.status)?'O resultado anterior é incerto. Verifica no fornecedor antes de tentar outro envio.':'Já existe um envio em curso ou na fila. Atualiza o estado antes de continuar.');return;}const carrier=$('customerCarrier').value,code=$('customerCode').value.trim(),saved=context.state.tracking;if(!carrier){message('Escolhe a transportadora antes de continuar.');focusNotice();return;}if(/^https?:\/\//i.test(code)){message('Introduz apenas o código de seguimento (sem link/URL).');focusNotice();return;}let r=context.state;
    if(!saved||saved.carrier!==carrier||saved.code!==code){await call('record',{version:r.version,carrier,code});if(token!==generation||!context)return;trackingDirty=false;r=await refresh();if(!r||token!==generation||!context)return;try{await context.afterSave?.(r.order);}catch{}}
    if(token!==generation||!context)return;
    if(r.trackingPreviewEligible===false){message('Código guardado internamente. Nenhum e-mail foi enviado porque os valores desta encomenda precisam de revisão antes de gerar o PDF.');focusNotice();return;}
@@ -371,7 +444,7 @@ window.AHCustomerEmail=(()=>{
    if(prior&&JSON.stringify(prior.tracking)===JSON.stringify(r.tracking)){message('Este código já foi enviado ao serviço de e-mail. Atualiza o estado se precisares de verificar.');return;}
    try{await preview(prior?'correction':'tracking');}catch(e){if(token!==generation||!context)return;message('Código guardado, mas não foi possível abrir a revisão. Nenhum email foi aprovado. '+(e.message||e));focusNotice();}
   });
-  async function preview(kind,delay){clearReview();if(context){context.trackedEventId=null;context.trackedStatus=null;context.trackedProviderId=null;context.trackedReason=null;context.trackedResult=null;context.pendingAckEventId=null;context.refreshWarning=false;}const token=revision,gen=generation,result=await call('preview',{version:context.state.version,kind,...(delay?{delay}:{})});if(token!==revision||gen!==generation||!context)return;review=result;key=Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');const p=review.payload;text('customerRecipient','De: '+p.from+' · Para: '+p.to.join(', ')+' · Responder a: '+p.reply_to);text('customerSubject',p.subject);text('customerText',p.text);const base='/management-api/orders/'+encodeURIComponent(context.id)+'/customer-email/previews/'+review.eventId;if($('customerHtml'))$('customerHtml').src=base+'/html';setHidden('customerPdfWrap',kind==='delay');if(kind!=='delay'&&$('customerPdf'))$('customerPdf').href=base+'/pdf';text('customerAckText',kind==='delay'?'Confirmei a destinatária e o texto exato. Quero enviar este aviso agora.':'Revi o destinatário, o email e o PDF. Aprovo este envio.');setHidden('customerReview',false);message(kind==='delay'?'Revê a destinatária e o texto exato antes de confirmar. A revisão expira em 15 minutos.':'Revê o email e o PDF exatos antes de aprovar. A revisão expira em 15 minutos.');$('customerReview')?.scrollIntoView?.({block:'start'});}
+  async function preview(kind,delay,resendOverride){clearReview();if(context){context.trackedEventId=null;context.trackedStatus=null;context.trackedProviderId=null;context.trackedReason=null;context.trackedResult=null;context.pendingAckEventId=null;context.refreshWarning=false;}const token=revision,gen=generation,result=await call('preview',{version:context.state.version,kind,...(delay?{delay}:{}),...(resendOverride?{resendOverride}:{})});if(token!==revision||gen!==generation||!context)return;review=result;key=Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');const p=review.payload,isResend=!!review.resendOverride;text('customerRecipient','De: '+p.from+' · Para: '+p.to.join(', ')+' · Responder a: '+p.reply_to);text('customerSubject',p.subject);text('customerText',p.text);const base='/management-api/orders/'+encodeURIComponent(context.id)+'/customer-email/previews/'+review.eventId;if($('customerHtml'))$('customerHtml').src=base+'/html';setHidden('customerPdfWrap',kind==='delay');if(kind!=='delay'&&$('customerPdf'))$('customerPdf').href=base+'/pdf';setHidden('customerReviewRiskBanner',!isResend);text('customerAckText',isResend?'Revi o destinatário, o código, o email e o PDF. Aceito o risco de email duplicado e aprovo este reenvio agora.':(kind==='delay'?'Confirmei a destinatária e o texto exato. Quero enviar este aviso agora.':'Revi o destinatário, o email e o PDF. Aprovo este envio.'));if($('customerApprove'))$('customerApprove').textContent=isResend?'Confirmar e reenviar agora':'Confirmar e enviar agora';setHidden('customerReview',false);message(isResend?'Revê o destinatário, o código, o email e o PDF antes de confirmar o reenvio. A revisão expira em 15 minutos.':(kind==='delay'?'Revê a destinatária e o texto exato antes de confirmar. A revisão expira em 15 minutos.':'Revê o email e o PDF exatos antes de aprovar. A revisão expira em 15 minutos.'));$('customerReview')?.scrollIntoView?.({block:'start'});}
   if($('customerPdf'))$('customerPdf').onclick=async event=>{
    event?.preventDefault();
    if(pdfBusy||!review||!context)return;
@@ -403,7 +476,7 @@ window.AHCustomerEmail=(()=>{
     pdfBusy=false;
    }
   };
-  if($('customerDelayForm'))$('customerDelayForm').onsubmit=run(async()=>{clearReview();if($('customerDelaySection')?.hidden)return;const blocked=(context.state.messages||[]).find(m=>ACTIVE.includes(m.status));if(blocked){message(['ambiguous','needs_review'].includes(blocked.status)?'O resultado anterior é incerto. Verifica no fornecedor antes de tentar outro envio.':'Já existe um envio em curso ou na fila. Atualiza o estado antes de continuar.');return;}const etaPreset=$('customerDelayEta').value,note=$('customerDelayNote').value;if(!['none','3_5_business_days','1_week','1_2_weeks'].includes(etaPreset)||note.length>300){message('Seleciona um prazo e limita a nota a 300 caracteres.');return;}await preview('delay',{etaPreset,note});});
+  if($('customerDelayForm'))$('customerDelayForm').onsubmit=run(async()=>{clearReview();if($('customerDelaySection')?.hidden)return;const blocked=(context.state.messages||[]).find(isActiveBlocker);if(blocked){message(['ambiguous','needs_review'].includes(blocked.status)?'O resultado anterior é incerto. Verifica no fornecedor antes de tentar outro envio.':'Já existe um envio em curso ou na fila. Atualiza o estado antes de continuar.');return;}const etaPreset=$('customerDelayEta').value,note=$('customerDelayNote').value;if(!['none','3_5_business_days','1_week','1_2_weeks'].includes(etaPreset)||note.length>300){message('Seleciona um prazo e limita a nota a 300 caracteres.');return;}await preview('delay',{etaPreset,note});});
   if($('customerTrackingPreview'))$('customerTrackingPreview').onclick=run(()=>preview('tracking'));
   if($('customerCorrection'))$('customerCorrection').onclick=run(()=>preview('correction'));
   if($('customerReceipt'))$('customerReceipt').onclick=run(()=>preview('receipt'));
@@ -422,7 +495,8 @@ window.AHCustomerEmail=(()=>{
    context.trackedResult=null;
    let r;
    try{
-    r=await call('approve',{eventId:targetReview.eventId,version:targetReview.version,digest:targetReview.digest,key:reqKey,acknowledged:true});
+    const approveBody={eventId:targetReview.eventId,version:targetReview.version,digest:targetReview.digest,key:reqKey,acknowledged:true,...(targetReview.resendOverride?{duplicateRiskAcknowledged:true,sourceEventIds:(targetReview.resendOverride.sources||[]).map(s=>s.eventId)}:{})};
+    r=await call('approve',approveBody);
    }catch(e){
     if(token!==generation||!context)return;
     context.trackedStatus='unknown_error';
@@ -444,6 +518,7 @@ window.AHCustomerEmail=(()=>{
    if(token!==generation||!context)return;
    const eventId=r.eventId||targetReview.eventId;
    clearReview();
+   if(targetReview.resendOverride){resendDirty=false;setHidden('customerResendSection',true);if($('customerResendRiskAck'))$('customerResendRiskAck').checked=false;if($('customerResendPreview'))$('customerResendPreview').disabled=true;}
    context.pendingAckEventId=null;
    context.trackedEventId=eventId;
    context.trackedResult=r;
