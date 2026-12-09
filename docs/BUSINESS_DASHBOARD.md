@@ -85,9 +85,27 @@ The mobile interface now uses fixed bottom navigation, concise phone headings, a
 
 ## Delay notices for delivery and store collection
 
-Under **Comunicação à cliente → Avisar atraso na entrega**, paid home-delivery and store-collection orders can both use the reviewed delay email. For collection orders, the notice concerns delayed arrival at the collection store, not a courier tracking update. It is available at `new`, `supplier_sent` and `supplier_accepted`, and stops once the order is `pickup_ready` or `delivered`. Home-delivery notices also remain available at `courier_accepted`.
+Eligible paid home-delivery and store-collection orders display a direct **Avisar atraso** action on the order detail (derived server-side via `dashboardDelayEligible`), which opens a focused delay flow without carrier-tracking or PDF controls. Full tracking/receipt management remains under **Comunicação à cliente**.
 
-The server checks eligibility when displaying the form, creating the preview, approving and immediately before dispatch. Confirmed payment, historical classification, active-order and concurrency safeguards still apply. The operator must review and explicitly approve each email; no fulfillment stage changes or courier code are required for a collection delay. Delay emails have no order PDF attachment. Existing estimate-expiry, sealed payload and duplicate-send protections are unchanged.
+For collection orders, the notice concerns delayed arrival at the collection store, not a courier tracking update. Delay notices are available at `new`, `supplier_sent` and `supplier_accepted`, and stop once the order is `pickup_ready` or `delivered`. Home-delivery notices also remain available at `courier_accepted`.
+
+The server checks eligibility when listing orders, opening the modal, creating the preview, approving and immediately before dispatch. Confirmed payment, historical classification, active-order and concurrency safeguards still apply. If an unresolved or in-flight communication exists on the order, the interface displays an upfront blocker explanation before new review.
+
+### Immediate send after approval and cron fallback
+
+1. Choose an estimated delay window (optional) and note (optional, sent verbatim up to 300 characters), then click **Rever aviso de atraso** to inspect the exact recipient, subject, text and HTML preview.
+2. Confirm the checkbox and click **Confirmar e enviar agora**.
+3. The server checks `senderGate` server-side (blocking approvals when sending is disabled), durably commits the sealed approval to `queued` via R2 ETag CAS, and immediately attempts an **event-pinned** dispatch for that exact `eventId` using the same activation cutoff and daily dispatch rate budget (`dashboard-customer:dispatch:day`) as the scheduled worker.
+4. If the dispatch budget is temporarily exhausted, the activation cutoff has not passed, or the provider responds with `429`, the durable `queued`/`retryable` state is preserved without claiming a send, and the ten-minute cron remains the fallback for retries and expired-lease recovery.
+5. Status labels distinguish **Não enviado** (never attempted), **Rejeitado pelo serviço de e-mail** (definite HTTP 4xx rejection), **Aprovado · na fila / A enviar / Envio adiado** (queued/in-flight/429 backoff), **Enviado ao serviço de e-mail** (only when the provider returns a valid ID, explicitly noting *Entrega na caixa de entrada ainda não confirmada*), and **Não foi possível confirmar · pedir apoio** (ambiguous/review with a fixed safe Portuguese reason). Technical references (`eventId`, idempotency key, audit trail, manual reconciliation) remain inside collapsed support details.
+
+The Resend HTTP adapter uses `redirect: 'manual'` (compatible with `compatibility_date = "2025-06-01"` and `nodejs_compat` without changing global Worker flags) so unexpected `3xx` redirects are never followed and never leak credentials; `3xx`, timeouts and transport/body anomalies remain conservatively `ambiguous` with fixed allowlisted diagnostic codes and never auto-resend.
+
+### Shared transactional sending path
+
+Automatic checkout/order confirmations, approved manual-payment confirmations, and dashboard receipt/tracking/correction/delay messages all call the same wire-level `backend/resend-request.cjs` sender. It sends a direct authenticated JSON POST to Resend, preserves the existing sealed payload bytes and each flow's original idempotency key, and never follows authenticated redirects. The shared helper returns the original provider response without parsing or rewriting it. Payment/approval gates, queue ownership, templates, recipients, attachments, response classification and retry policy remain in their existing flows; this does not merge queues or replay historical messages. Login-code and newsletter sending are outside this transactional refactor.
+
+The runtime gate loads the actual shared CommonJS module in workerd and exercises both default global fetch (checkout's calling pattern) and explicitly injected fetch (manual/dashboard calling patterns). Regression tests invoke the real order, manual scheduler, tracking and delay paths and verify the shared sender is reached without changing payload bytes, full idempotency keys, disabled-send gates or duplicate protection. These are isolated synthetic tests, not evidence of live provider acceptance.
 
 ## Manual-order confirmation emails
 

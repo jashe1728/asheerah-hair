@@ -1,4 +1,5 @@
 'use strict';
+const resend=require('./resend-request.cjs');
 const SITE = 'https://asheerahhair.com';
 const FROM = 'Asheerah Hair <noreply@asheerahhair.com>';
 const REPLY = 'asheerahhair@gmail.com';
@@ -65,7 +66,7 @@ async function deliver(env,order){
     const created=await env.REVIEW_MEDIA.put(preparedKey,payload,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
     if(!created)payload=await (await env.REVIEW_MEDIA.get(preparedKey)).text();
   }
-  const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'order-confirmation/'+order.id},body:payload});
+  const response=await resend.postEmail(env,{payload,idempotencyKey:'order-confirmation/'+order.id});
   const result=await response.json();if(!response.ok||!result.id)throw new Error('Email provider did not accept the notification');
   order.emailSentAt=new Date().toISOString();order.emailProviderId=result.id;await writeOrder(env,order);return {sent:true};
 }

@@ -3,6 +3,7 @@ const crypto=require('node:crypto');
 const {render}=require('./dashboard-customer-email.cjs');
 const {validateAmounts}=require('./dashboard-customer-amounts.cjs');
 const CARRIERS=Object.freeze({DHL:'https://www.dhl.com/pt-en/home/tracking.html','17TRACK':'https://extcall.17track.net/pt/multiline',FedEx:'https://www.fedex.com/pt-pt/tracking.html'});
+const SAFE_PROVIDER_REASONS=new Set(['transport_error','timeout','unexpected_redirect','body_missing','body_too_large','invalid_json','invalid_provider_id','provider_rejected','provider_rate_limited','provider_http_error']);
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
 const fail=(message,status=409)=>{throw Object.assign(Error(message),{status})};
 const tag=(secret,id,m)=>crypto.createHmac('sha256',secret).update(JSON.stringify(['dashboard-customer/v1',id,m.eventId,m.version,m.kind,m.tracking,m.createdAt,m.expiresAt,m.orderDigest,m.digest,m.payload])).digest('hex');
@@ -11,6 +12,7 @@ const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.te
 const approvalTag=(secret,id,m)=>crypto.createHmac('sha256',secret).update(JSON.stringify(['dashboard-customer/approval/v1',id,m.eventId,m.digest,m.version,m.approvedBy,m.approvedAt,m.approvalKey])).digest('hex');
 function delayInput(d){if(!d||typeof d!=='object'||Array.isArray(d)||!['none','3_5_business_days','1_week','1_2_weeks'].includes(d.etaPreset)||typeof d.note!=='string'||d.note.length>300)fail('Prazo ou nota inválidos.',400);return {etaPreset:d.etaPreset,note:d.note};}
 function eligibleKind(r,kind){eligible(r,kind==='tracking'||kind==='correction');if(kind==='delay'){const stages=r.order.fulfillmentMethod==='pickup'?['new','supplier_sent','supplier_accepted']:['new','supplier_sent','supplier_accepted','courier_accepted'];if(!stages.includes(r.operations.stage))fail('Atualização indisponível para esta encomenda.');}}
+function isDelayEligible(order,operations){try{eligibleKind({order,operations:operations||{}},'delay');return true;}catch{return false;}}
 function eligible(r,tracking=true,document=true){
  const o=r.order,p=r.operations;
  if(document)validateAmounts(o);
@@ -31,7 +33,7 @@ function workflow({store,secret,now=()=>Date.now(),provider}){
  const busy=r=>r.messages.some(m=>['queued','sending','retryable','ambiguous','needs_review'].includes(m.status));
  return {
   async previewContent(id,eventId){const r=await read(id),m=r.value.messages.find(m=>m.eventId===eventId);if(!m?.payload||!valid(secret,id,m)||m.status==='draft'&&(now()>=m.expiresAt||m.version!==r.value.version))fail('Pré-visualização expirada. Reveja novamente.',410);return JSON.parse(m.payload);},
-  async get(id){const {value:r}=await read(id);let delayEligible;try{eligibleKind(r,'delay');delayEligible=true}catch{delayEligible=false}return {delayEligible,order:r.order,operations:r.operations,version:r.version,receiptOwned:!!r.receiptOwner||r.messages.some(m=>m.kind==='receipt'),tracking:r.tracking,carriers:CARRIERS,audit:r.audit,messages:r.messages.map(m=>({eventId:m.eventId,kind:m.kind,status:m.status,digest:m.digest,tracking:m.tracking,createdAt:m.createdAt,approvedBy:m.approvedBy,approvedAt:m.approvedAt,acceptedAt:m.acceptedAt,providerId:m.providerId,attempts:m.attempts,nextAttemptAt:m.nextAttemptAt,reviewReason:m.reviewReason}))}} ,
+  async get(id){const {value:r}=await read(id);let delayEligible;try{eligibleKind(r,'delay');delayEligible=true}catch{delayEligible=false}return {delayEligible,order:r.order,operations:r.operations,version:r.version,receiptOwned:!!r.receiptOwner||r.messages.some(m=>m.kind==='receipt'),tracking:r.tracking,carriers:CARRIERS,audit:r.audit,messages:r.messages.map(m=>({eventId:m.eventId,kind:m.kind,status:m.status,digest:m.digest,tracking:m.tracking,createdAt:m.createdAt,approvedBy:m.approvedBy,approvedAt:m.approvedAt,firstAttemptAt:m.firstAttemptAt,acceptedAt:m.acceptedAt,providerId:m.providerId,attempts:m.attempts,nextAttemptAt:m.nextAttemptAt,reviewReason:m.reviewReason}))}} ,
   async record(id,input,by){const r=await read(id),v=structuredClone(r.value);admit(v);eligible(v,true,false);if(input.version!==v.version||busy(v))fail('Versão desatualizada ou envio por resolver.');
    if(!Object.hasOwn(CARRIERS,input.carrier)||typeof input.code!=='string'||! /^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$/.test(input.code))fail('Transportadora ou código inválido.',400);
    v.tracking={carrier:input.carrier,code:input.code.trim(),url:CARRIERS[input.carrier]};v.version++;audit(v,'record_tracking',by,{tracking:v.tracking});return write(id,r,v);
@@ -52,10 +54,10 @@ function workflow({store,secret,now=()=>Date.now(),provider}){
    const m={eventId:crypto.randomUUID(),kind,tracking,version:v.version,status:'draft',createdAt:now(),expiresAt:now()+15*60000,orderDigest:hash(JSON.stringify(v.order)),payload,digest:hash(payload)};m.seal=tag(secret,id,m);v.messages=v.messages.filter(m=>m.status!=='draft');v.messages.push(m);audit(v,'preview',by,{eventId:m.eventId,digest:m.digest});await write(id,r,v);return {eventId:m.eventId,digest:m.digest,version:m.version,payload:JSON.parse(payload),expiresAt:m.expiresAt};
   },
   async approve(id,input,by){const r=await read(id),v=structuredClone(r.value),m=v.messages.find(m=>m.eventId===input.eventId);if(!m||input.acknowledged!==true||input.digest!==m.digest||input.version!==m.version||typeof input.key!=='string'||! /^[a-f0-9]{48}$/.test(input.key))fail('Revê o email e o PDF antes de aprovar.');
-   if(m.approvalKey===hash(input.key)&&equal(m.approvalSeal,approvalTag(secret,id,m)))return {status:m.status,eventId:m.eventId};
+   if(m.approvalKey===hash(input.key)&&equal(m.approvalSeal,approvalTag(secret,id,m)))return {status:m.status,eventId:m.eventId,approvedAt:m.approvedAt,...(m.providerId?{providerId:m.providerId}:{}),...(m.acceptedAt?{acceptedAt:m.acceptedAt}:{}),...(m.reviewReason?{reviewReason:m.reviewReason}:{}),...(m.nextAttemptAt?{nextAttemptAt:m.nextAttemptAt}:{})};
    admit(v);if(!valid(secret,id,m))fail('Payload inválido.');
    eligibleKind(v,m.kind);if(m.status!=='draft'||v.version!==m.version||m.orderDigest!==hash(JSON.stringify(v.order))||now()>=m.expiresAt||busy(v))fail('Aprovação expirada ou desatualizada.');
-   m.status='queued';m.approvedBy=by;m.approvedAt=now();m.approvalKey=hash(input.key);m.approvalSeal=approvalTag(secret,id,m);v.version++;audit(v,'approve',by,{eventId:m.eventId,digest:m.digest});await write(id,r,v);return {status:'queued',eventId:m.eventId};
+   m.status='queued';m.approvedBy=by;m.approvedAt=now();m.approvalKey=hash(input.key);m.approvalSeal=approvalTag(secret,id,m);v.version++;audit(v,'approve',by,{eventId:m.eventId,digest:m.digest});await write(id,r,v);return {status:'queued',eventId:m.eventId,approvedAt:m.approvedAt};
   },
   async resolve(id,input,by){
    const r=await read(id),v=structuredClone(r.value),m=v.messages.find(x=>x.eventId===input.eventId);
@@ -66,32 +68,38 @@ function workflow({store,secret,now=()=>Date.now(),provider}){
    audit(v,'resolve',by,{eventId:m.eventId,outcome:input.outcome,evidence:input.evidence.trim(),providerId:m.providerId||null});await write(id,r,v);return {status:m.status};
   },
   async recover(id){const r=await read(id),v=structuredClone(r.value),m=v.messages.find(x=>x.status==='sending'&&now()>=x.leaseExpiresAt);if(!m)return {status:'idle'};m.status='needs_review';m.reviewReason='attempt_outcome_unknown';audit(v,'needs_review','server',{eventId:m.eventId});await write(id,r,v);return {status:'needs_review'};},
-  async deliver(id){if(typeof provider!=='function')return {status:'disabled'};const r=await read(id),v=structuredClone(r.value),m=v.messages.find(m=>['queued','retryable'].includes(m.status));if(!m)return {status:'idle'};
-   const review=async reason=>{m.status='needs_review';m.reviewReason=reason;if(reason==='sealed_payload_invalid')delete m.payload;audit(v,'needs_review','server',{eventId:m.eventId,reason});await write(id,r,v);return {status:'needs_review'};};
+  async deliver(id,{eventId,notBefore}={}){if(typeof provider!=='function')return {status:'disabled'};const r=await read(id),v=structuredClone(r.value),m=eventId?v.messages.find(x=>x.eventId===eventId&&['queued','retryable'].includes(x.status)):v.messages.find(x=>['queued','retryable'].includes(x.status));if(!m)return {status:'idle'};
+   if(Number.isFinite(notBefore)&&(!Number.isFinite(m.approvedAt)||m.approvedAt<notBefore))return {status:'idle'};
+   const review=async reason=>{m.status='needs_review';m.reviewReason=reason;if(reason==='sealed_payload_invalid')delete m.payload;audit(v,'needs_review','server',{eventId:m.eventId,reason});await write(id,r,v);return {status:'needs_review',eventId:m.eventId,reviewReason:reason};};
    if(!m.approvalKey||!valid(secret,id,m)||!equal(m.approvalSeal,approvalTag(secret,id,m)))return review('sealed_payload_invalid');
    if(m.orderDigest!==hash(JSON.stringify(v.order)))return review('snapshot_changed');
    try{eligibleKind(v,m.kind)}catch{return review('order_no_longer_eligible')}
    if(m.kind==='delay'&&m.tracking?.etaPreset!=='none'&&(!Number.isFinite(m.createdAt)||now()<m.createdAt||now()-m.createdAt>=24*3600000))return review('delay_estimate_expired');
-   if(m.firstAttemptAt!==undefined&&(!Number.isFinite(m.firstAttemptAt)||now()<m.firstAttemptAt||now()-m.firstAttemptAt>=23*3600000)){m.status='needs_review';m.reviewReason='retry_window_expired';audit(v,'retry_window_expired','server',{eventId:m.eventId});await write(id,r,v);return {status:'needs_review'}}
-   if(m.nextAttemptAt&&now()<m.nextAttemptAt)return {status:'waiting'};
+   if(m.firstAttemptAt!==undefined&&(!Number.isFinite(m.firstAttemptAt)||now()<m.firstAttemptAt||now()-m.firstAttemptAt>=23*3600000)){m.status='needs_review';m.reviewReason='retry_window_expired';audit(v,'retry_window_expired','server',{eventId:m.eventId});await write(id,r,v);return {status:'needs_review',eventId:m.eventId,reviewReason:'retry_window_expired'}}
+   if(m.nextAttemptAt&&now()<m.nextAttemptAt)return {status:'waiting',eventId:m.eventId,nextAttemptAt:m.nextAttemptAt};
    m.status='sending';m.attempts=(m.attempts||0)+1;m.reservedAt=now();m.leaseExpiresAt=now()+300000;m.attemptId=crypto.randomUUID();m.firstAttemptAt??=now();m.lastAttemptAt=now();audit(v,'attempt','server',{eventId:m.eventId,attemptId:m.attemptId});await write(id,r,v);
    const final=await read(id),fm=final.value.messages.find(x=>x.eventId===m.eventId);
-   if(fm?.status!=='sending'||fm.attemptId!==m.attemptId)return {status:'ambiguous'};
-   const reviewClaim=async reason=>{const fresh=structuredClone(final.value),claim=fresh.messages.find(x=>x.eventId===m.eventId);claim.status='needs_review';claim.reviewReason=reason;if(reason==='sealed_payload_invalid')delete claim.payload;audit(fresh,'needs_review','server',{eventId:m.eventId,reason});await write(id,final,fresh);return {status:'needs_review'};};
+   if(fm?.status!=='sending'||fm.attemptId!==m.attemptId||eventId&&fm.eventId!==eventId)return {status:'ambiguous',eventId:m.eventId};
+   const reviewClaim=async reason=>{const fresh=structuredClone(final.value),claim=fresh.messages.find(x=>x.eventId===m.eventId);claim.status='needs_review';claim.reviewReason=reason;if(reason==='sealed_payload_invalid')delete claim.payload;audit(fresh,'needs_review','server',{eventId:m.eventId,reason});await write(id,final,fresh);return {status:'needs_review',eventId:m.eventId,reviewReason:reason};};
    if(now()>=fm.leaseExpiresAt)return reviewClaim('lease_expired');
    if(fm.payload!==m.payload||!valid(secret,id,fm))return reviewClaim('sealed_payload_invalid');
    if(fm.orderDigest!==hash(JSON.stringify(final.value.order)))return reviewClaim('snapshot_changed');
    try{eligibleKind(final.value,fm.kind)}catch{return reviewClaim('order_no_longer_eligible')}
    if(fm.kind==='delay'&&fm.tracking?.etaPreset!=='none'&&(!Number.isFinite(fm.createdAt)||now()<fm.createdAt||now()-fm.createdAt>=24*3600000))return reviewClaim('delay_estimate_expired');
-   let result;try{result=await provider({payload:m.payload,idempotencyKey:'dashboard-customer/'+m.eventId})}catch{result={status:'ambiguous'}}
+   let result;try{result=await provider({payload:m.payload,idempotencyKey:'dashboard-customer/'+m.eventId})}catch{result={status:'ambiguous',reason:'transport_error'}}
    const current=await read(id),next=structuredClone(current.value),saved=next.messages.find(x=>x.eventId===m.eventId);
-   if(saved?.status!=='sending'||saved.attemptId!==m.attemptId)return {status:'ambiguous'};
-   saved.status=result?.status==='accepted'&&typeof result.id==='string'&&result.id?'accepted':result?.status==='retryable'?'retryable':result?.status==='rejected'?'failed':'ambiguous';if(saved.status==='accepted'){saved.providerId=result.id;saved.acceptedAt=now();}
-   if(Number.isInteger(result?.httpStatus))saved.reviewReason='provider_'+result.httpStatus;
+   if(saved?.status!=='sending'||saved.attemptId!==m.attemptId)return {status:'ambiguous',eventId:m.eventId};
+   saved.status=result?.status==='accepted'&&typeof result.id==='string'&&result.id?'accepted':result?.status==='retryable'?'retryable':result?.status==='rejected'?'failed':'ambiguous';
+   if(saved.status==='accepted'){saved.providerId=result.id;saved.acceptedAt=now();delete saved.reviewReason;}
+   else if(result?.reason==='unexpected_redirect')saved.reviewReason='unexpected_redirect';
+   else if(Number.isInteger(result?.httpStatus))saved.reviewReason='provider_'+result.httpStatus;
+   else if(SAFE_PROVIDER_REASONS.has(result?.reason))saved.reviewReason=result.reason;
+   else if(saved.status==='ambiguous')saved.reviewReason='transport_error';
    if(saved.status==='retryable')saved.nextAttemptAt=now()+Math.min(3600000,Math.max(60000*2**Math.min(saved.attempts-1,6),Number(result.retryAfterMs)||0));
    if(['accepted','failed'].includes(saved.status))delete saved.payload;
-   audit(next,saved.status,'server',{eventId:m.eventId});try{await write(id,current,next)}catch{return {status:'ambiguous'}}return {status:saved.status};
+   audit(next,saved.status,'server',{eventId:m.eventId});try{await write(id,current,next)}catch{return {status:'ambiguous',eventId:m.eventId}}
+   return {status:saved.status,eventId:m.eventId,...(saved.providerId?{providerId:saved.providerId}:{}),...(saved.acceptedAt?{acceptedAt:saved.acceptedAt}:{}),...(saved.reviewReason?{reviewReason:saved.reviewReason}:{}),...(saved.nextAttemptAt?{nextAttemptAt:saved.nextAttemptAt}:{})};
   }
  };
 }
-module.exports={workflow,CARRIERS,hash};
+module.exports={workflow,CARRIERS,hash,isDelayEligible};

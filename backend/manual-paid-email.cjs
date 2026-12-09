@@ -1,5 +1,6 @@
 'use strict';
 
+const resend=require('./resend-request.cjs');
 // Delivery requires both flags and an explicitly injected transport; no default network.
 const ID=/^[a-f0-9-]{36}$/i;
 const crypto=require('node:crypto');
@@ -132,7 +133,7 @@ async function sendClaimedPaidEmail(env,{id,eventId,leaseId,now=()=>new Date(),f
   if(!/^[a-f0-9]{64}$/.test(finalClaim.approvalKeyHash||'')||finalClaim.approvalKeyHash!==c.approvalKeyHash||!Number.isFinite(Date.parse(finalClaim.createdAt))||finalClaim.createdAt!==c.createdAt||!snapshot||snapshot.id!==id||snapshot.method!=='manual_dashboard'||snapshot.version!==1||snapshot.status!=='awaiting_payment'||!/^[a-f0-9]{64}$/.test(snapshot.manualRequestHash||'')||!Number.isSafeInteger(snapshot.totalCents)||snapshot.totalCents<0||typeof snapshot.customer?.email!=='string'||!snapshot.customer.email.trim()||current.op.paymentConfirmation.amountCents!==snapshot.totalCents||current.op.paymentConfirmation.orderDigest!==hash(JSON.stringify(snapshot))||JSON.stringify(snapshot)!==JSON.stringify(c.confirmedSnapshot)||JSON.stringify(current.op.paymentConfirmation)!==JSON.stringify(marked.paymentConfirmation))return {status:'blocked'};
   if(finalClaim.payload!==prepared.payload||!verifyEnvelope(env,id,eventId,finalClaim))return review(current,'payload_mismatch');
   const digest=hash(JSON.stringify([id,eventId]));
-  let response,body;try{response=await send('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'manual-paid/'+digest},body:prepared.payload});if(response.ok)body=await response.json()}catch{return {status:'ambiguous'}}
+  let response,body;try{response=await resend.postEmail(env,{payload:prepared.payload,idempotencyKey:'manual-paid/'+digest},send);if(response.ok)body=await response.json()}catch{return {status:'ambiguous'}}
   if(!response.ok){
     if(response.status===429)return {status:'retryable',httpStatus:response.status};
     if(response.status>=400&&response.status<500){const result=await review(current,'provider_'+response.status);return {...result,httpStatus:response.status}}

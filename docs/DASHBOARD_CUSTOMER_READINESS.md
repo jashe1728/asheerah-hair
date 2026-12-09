@@ -1,5 +1,9 @@
 # Integrated dashboard customer communications — readiness report
 
+## Current local shared-sender update
+
+The transactional flows now share `backend/resend-request.cjs`: automatic order confirmations, explicitly approved manual-payment confirmations, and dashboard receipt/tracking/correction/delay emails. This extracts only the direct Resend POST request. Templates, payload bytes, full idempotency keys, payment/approval rules, queue ownership and per-flow response/retry policies remain unchanged. The source immutability statements in the historical readiness sections below refer to the original integration scope; the checkout regression now permits exactly the shared import and request-call extraction while still comparing the remaining checkout source to its baseline. No login/newsletter rewrite, publication, real email send or historic reconciliation is included in this local change.
+
 ## Scope and base
 
 Worktree: `C:\Users\PC\.t3\worktrees\asheerah-hair\t3-3041470b-305e32a8e925577a`, branch `t3/local-tracking-dashboard-pdf`.
@@ -32,7 +36,7 @@ Regression evidence: `tests/dashboard-neon-review.test.cjs` and `tests/customer-
 | --- | --- |
 | Standalone prototype | Existing order detail opens “Seguimento e email à cliente”. Real management API and actual Worker scheduled entry are wired. Older assets remain safe with flags off. |
 | Wrong storage schema | `dashboard-customer-service.cjs` reads authoritative `business-orders/<id>.json` without writing it. Communication state is CAS-written inside `customerComms` in the existing `business-operations/<id>.json`. Notes, payment confirmation, fulfillment and legacy email state are preserved. Snapshot ETag/digest changes reject stale commits. |
-| Approval/send coupling | Saving tracking sends nothing. Server preview generates exact recipient, subject, text, HTML and PDF. A separate authenticated acknowledgment/version/digest/key approval queues sealed bytes. A browser request never dispatches. |
+| Approval/send coupling | Saving tracking sends nothing. Server preview generates exact recipient, subject, text, HTML and (for non-delay) PDF. A separate authenticated acknowledgment/version/digest/key approval enforces `senderGate` server-side, durably commits sealed `queued` bytes via R2 CAS, and immediately attempts a bounded event-pinned dispatch (`deliver(id, { eventId })`) sharing the exact activation cutoff and daily dispatch cap with cron. Same-key replays of terminal/ambiguous/in-flight approvals return durable state without dispatching another event; cron remains as the fallback for `429` retry, deferred queue and expired-lease recovery. |
 | Wrong replies and references | Reply-To comes from the existing configured `asheerahhair@gmail.com`. Subjects, PDF and filenames use the established short `#XXXXXXXX` reference. |
 | Localization/catalog glyphs | Separate dashboard copy covers `pt/en/es/fr/de/it`, with formal Portuguese and existing language normalization/EUR formatter. `″`, `′`, minus signs, decomposed accents and locale spacing are normalized. Word boundaries are respected; only oversized individual tokens split. Unsupported scripts block preview explicitly. |
 | Logo/title | Exact original PNG is a sealed inline CID attachment. PDF image and mask are verified against the existing asset. Every PDF page repeats the full logo, italic editorial Asheerah Hair title and page number. Product/variant and tracking groups stay together when they fit a page. |
@@ -52,7 +56,7 @@ Payload and approval HMACs use isolated key derivation and timing-safe compariso
 
 The scheduler CAS-reserves `sending` before a provider request. Concurrent workers cannot reserve the same queued message. Final preflight failures immediately require review; otherwise, after five minutes, a stranded reservation becomes `needs_review` during recovery. It never automatically takes over a stranded reservation to resend. Reconciliation is an **operator attestation after checking the provider**, not an automated provider verification. Inventory flags expired reservations even before a recovery pass.
 
-The HTTP adapter bounds request and body time to 20 seconds and success bodies to 4096 bytes. A 2xx response needs a valid provider ID to count as accepted. Explicit 429 responses retry identical bytes/key with bounded backoff. Permanent 4xx rejections stop. Timeout, malformed success, 408/409 and 5xx are ambiguous. This conservative 5xx policy intentionally avoids treating an uncertain outcome as proof of no send and matches the existing manual-paid safety approach. Retry stops at 23 hours, and malformed/backwards time requires review. The provider documents [24-hour idempotency retention](https://resend.com/changelog/idempotency-keys). **Acceptance is not delivery; there is no exactly-once promise.**
+The HTTP adapter uses `redirect: 'manual'` (matching production `compatibility_date = "2025-06-01"` + `nodejs_compat` without altering Worker compatibility settings) and bounds request/body time (12s on immediate path, 20s on cron) and success bodies to 4096 bytes. Unexpected `3xx` / `opaqueredirect` responses are never followed and map conservatively to `ambiguous` (`unexpected_redirect`). A 2xx response needs a valid provider ID to count as accepted (`Enviado ao serviço de e-mail`, explicitly noting inbox delivery is not confirmed). Explicit 429 responses retry identical bytes/key with bounded backoff via cron. Permanent 4xx rejections stop (`provider_<status>`). Timeout, transport errors, malformed/oversized success, `3xx`, 408/409 and 5xx map to `ambiguous` with fixed allowlisted safe reason codes and redacted diagnostics (no raw error text, keys, payloads or PII). Retry stops at 23 hours, and malformed/backwards time requires review. The provider documents [24-hour idempotency retention](https://resend.com/changelog/idempotency-keys). **Acceptance is not delivery; there is no exactly-once promise.**
 
 Shared counters limit UI activity and dispatch attempts (100/day). The cursor scans 10 operation records per scheduled pass. Large ledgers can delay discovery beyond one cron interval; no ten-minute delivery guarantee is claimed. Retention/archive procedure, alert ownership and capacity must be agreed before activation or approaching storage/history limits.
 
@@ -95,6 +99,23 @@ node tmp/worker-tools/node_modules/wrangler/bin/wrangler.js dev --local --config
 ```
 
 In another terminal, set `$env:DASHBOARD_LOCAL_URL='http://127.0.0.1:8798'`. Run `node tests/dashboard-worker-runtime.cjs` against fresh local state; after restarting, run `node tests/dashboard-worker-runtime.cjs --verify-persistence`. The synthetic bootstrap exists only in `tests/local-dashboard-worker.mjs`. The production entry imports neither that file nor the older standalone harness. The old `tracking-local.*` URLs are denied by the production page proxy. Never use `--remote` or a production config for these tests. Generated `output/`, temporary tooling, R2 state and `.wrangler/` are ignored. The historical preview can still be run separately with `node tmp/legacy-dashboard-preview/backend/local-dashboard-tracking.cjs`; its files are deliberately excluded from the publication patch.
+
+To verify the actual provider adapter and full bundled Worker inside `workerd` (`compatibility_date = "2025-06-01"`, `nodejs_compat`) with all outbound requests intercepted in memory (zero real network):
+
+```powershell
+# Adapter-level workerd regression (200, 3xx no-follow, 422, 429, 500, malformed, timeout)
+node tests/dashboard-provider-workerd-runtime.cjs
+
+# Full-stack bundled backend/worker.mjs workerd check (delivery/pickup accepted, ambiguous redirect, ineligible 409, no-send 409)
+node tests/dashboard-delay-local-demo.cjs --check
+
+# Interactive local browser demo of the real gestao/ UI (127.0.0.1 only, .invalid fixtures, intercepted provider)
+node tests/dashboard-delay-local-demo.cjs --serve
+# Or no-send mode (client & server approve blocked):
+node tests/dashboard-delay-local-demo.cjs --serve --no-send
+```
+
+(If `miniflare`/`wrangler` are not installed in `tmp/worker-tools`, set `MINIFLARE_MODULE` / `WRANGLER_BIN` or install locally into ignored `tmp/worker-tools`.)
 
 To assemble a manifest from saved inventory pages in cursor order, run `node backend/build-dashboard-inventory.cjs <saved-pages-array.json>`. This offline command cannot read R2, enable flags, write the activation marker or send. Its output declares `consistency: paginated-observation-not-atomic-snapshot`: collect during a controlled quiet window and restart collection after concurrent changes. A valid cursor chain cannot prove the ledger was unchanged throughout collection. Never use an individual `pageDigest` as an activation hash.
 
