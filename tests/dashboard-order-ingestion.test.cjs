@@ -32,3 +32,66 @@ test('Guinea-Bissau Orange Money requests appear in the private dashboard as awa
  const id='33333333-3333-4333-8333-333333333333';const result=await handleRequest(new Request(origin+'/request-orange-money',{method:'POST',headers:{Origin:origin},body:JSON.stringify({...cart,customer:{...customer,country:'GW',city:'Bissau'},requestId:id,turnstileToken:'synthetic-token'})}),env);assert.equal(result.status,200);
  const rows=await managementOrders(env);assert.equal(rows.length,1);assert.equal(rows[0].id,id);assert.equal(rows[0].status,'awaiting_payment');assert.equal(rows[0].method,'orange_money');assert.equal(rows[0].operations.paymentConfirmation,undefined);
 });
+
+function reviewedHeader(checkout){
+ const lines=checkout.orderItems.map(({handle,opts,qty,unitCents})=>
+  [handle,...['opt1','opt2','opt3','opt4'].map(k=>String(opts[k]||'')),qty,unitCents]);
+ return crypto.createHash('sha256').update(JSON.stringify([lines,checkout.countryCode,checkout.fulfillmentMethod,
+  checkout.couponCode,checkout.discountCents,checkout.shippingCents,checkout.totalCents])).digest('hex');
+}
+for(const manual of [false,true]){
+ test((manual?'Orange Money':'card')+' checks reviewed totals before any order, notification, accounting or payment writes',async t=>{
+  const env={...environment(),REQUIRE_CART_REVIEW:'1'};
+  const {normalizeCheckoutRequest}=require('../backend/stripe-worker.cjs');
+  const current=structuredClone(catalog);
+  const input={...cart,couponCode:'ONIKA01',customer:{...customer,country:manual?'GW':'PT'}};
+  const checkout=normalizeCheckoutRequest(input,catalog,env);
+  const id='33333333-3333-4333-8333-333333333333';
+  const send=(review,body=input)=>handleRequest(new Request(origin+(manual?'/request-orange-money':'/create-checkout-session'),{
+   method:'POST',headers:{Origin:origin,...(review===undefined?{}:{'X-Cart-Review':review})},
+   body:JSON.stringify(manual?{...body,requestId:id,turnstileToken:'synthetic'}:body)
+  }),env);
+  const original=global.fetch,writes=[];
+  t.after(()=>global.fetch=original);
+  global.fetch=async (target,init)=>{
+   if(String(target).includes('siteverify'))return json({success:true,hostname:'asheerahhair.com',action:'order_request'});
+   if(target===env.CATALOG_URL)return json(current);
+   writes.push(target);
+   if(target===env.GAS_WEBHOOK_URL||target===env.MANUAL_ORDER_GAS_URL)return json({ok:true});
+   if(target==='https://api.resend.com/emails')return json({id:'simulated'});
+   if(target==='https://api.stripe.com/v1/checkout/sessions'){
+    assert.equal(new URLSearchParams(init.body).get('metadata[expected_total_cents]'),String(checkout.totalCents));
+    return json({id:'cs_test_fixture',url:'https://checkout.stripe.com/c/pay/fixture'});
+   }
+   throw Error('Unexpected request');
+  };
+  async function blocked(review,body){
+   const res=await send(review,body);
+   assert.equal(res.status,409);
+   assert.equal((await res.json()).code,'cart_review_required');
+   assert.equal(env.REVIEW_MEDIA.data.size,0);
+   assert.deepEqual(writes,[]);
+  }
+  const header=reviewedHeader(checkout);
+  await blocked(undefined);
+  await blocked('invalid');
+  await blocked(reviewedHeader({...checkout,shippingCents:0}));
+  await blocked(reviewedHeader({...checkout,discountCents:0}));
+  await blocked(reviewedHeader({...checkout,totalCents:checkout.totalCents+1}));
+  await blocked(header,{...input,items:[{...input.items[0],quantity:2}]});
+  await blocked(header,{...input,items:[{...input.items[0],handle:'no-longer-sold'}]});
+  await blocked(header,{...input,couponCode:'EXPIRED'});
+  for(const amount of [101,99]){
+   current.products[0].variants[0].price_eur=amount;
+   await blocked(header);
+  }
+  current.products[0].variants[0].price_eur=100;
+  const accepted=await send(header);
+  assert.equal(accepted.status,200);
+  if(manual){
+   assert.equal((await send(header)).status,200);
+   assert.equal(writes.filter(url=>url===env.MANUAL_ORDER_GAS_URL).length,1);
+   assert.equal((await managementOrders(env)).length,1);
+  }else assert.equal(writes.filter(url=>url==='https://api.stripe.com/v1/checkout/sessions').length,1);
+ });
+}

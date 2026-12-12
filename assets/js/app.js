@@ -46,7 +46,7 @@ const SEEDED_PRODUCT_REVIEWS = [
 ];
 async function loadCatalog(){
   if (CATALOG) return CATALOG;
-  const r = await fetch('catalog.json?v=20261204-price-update');
+  const r = await fetch('catalog.json?v=20261204-price-update', document.body?.dataset.page==='checkout' ? {cache:'no-store'} : {});
   CATALOG = await r.json();
   refreshCartPrices();
   return CATALOG;
@@ -57,6 +57,7 @@ function refreshCartPrices(){
     const product=findProduct(item.handle);if(!product)continue;
     const pricing=variantPricing(product,item.opts);if(!pricing.found)continue;
     if(item.priceEur!==pricing.priceEur||item.compareEur!==pricing.compareEur){
+      if(item.priceEur!==pricing.priceEur)requireCartReview();
       item.priceEur=pricing.priceEur;item.compareEur=pricing.compareEur;changed=true;
     }
   }
@@ -1129,6 +1130,71 @@ function clearCheckoutDraft(){
   try { localStorage.removeItem(CHECKOUT_DRAFT_KEY); } catch(e){}
 }
 
+/* A review belongs to one rendered checkout form. Only the server sets prices. */
+function cartReviewCopy(){
+  const translations={
+    pt:['O carrinho mudou. Atualize a página e confira os preços antes de continuar.','Atualizar carrinho','Conferi os preços atualizados e o total.'],
+    en:['Your cart changed. Refresh and review the prices before continuing.','Refresh cart','I reviewed the updated prices and total.'],
+    es:['Tu carrito ha cambiado. Actualiza la página y revisa los precios antes de continuar.','Actualizar carrito','He revisado los precios actualizados y el total.'],
+    fr:['Votre panier a changé. Actualisez la page et vérifiez les prix avant de continuer.','Actualiser le panier','J’ai vérifié les prix actualisés et le total.'],
+    de:['Dein Warenkorb hat sich geändert. Aktualisiere die Seite und prüfe die Preise.','Warenkorb aktualisieren','Ich habe die neuen Preise und den Gesamtbetrag geprüft.'],
+    it:['Il carrello è cambiato. Aggiorna la pagina e controlla i prezzi prima di continuare.','Aggiorna il carrello','Ho controllato i prezzi aggiornati e il totale.']
+  };
+  return translations[document.documentElement.lang.slice(0,2)]||translations.en;
+}
+function requireCartReview(){
+  try{sessionStorage.setItem('ash_review_required','1');}catch{}
+}
+function cartReviewPending(){
+  try{return sessionStorage.getItem('ash_review_required')==='1';}catch{return false;}
+}
+function cartReviewRows(cart){
+  return cart.map(i=>[i.handle,...['opt1','opt2','opt3','opt4'].map(k=>String(i.opts?.[k]||'')),Number(i.qty),Math.round(Number(i.priceEur)*100)]);
+}
+function showCartReview(){
+  requireCartReview();
+  const form=document.getElementById('checkoutForm');
+  if(!form)return;
+  form.reviewBlocked=true;
+  const note=document.getElementById('orderNote');
+  const [message,action]=cartReviewCopy();
+  note.textContent=message+' ';
+  note.className='order-note error';
+  const refresh=document.createElement('button');
+  refresh.type='button';
+  refresh.className='btn-secondary';
+  refresh.textContent=action;
+  refresh.addEventListener('click',()=>window.location.reload());
+  note.append(refresh);
+  refresh.focus();
+}
+function recordCartReview(form,rows,coupon,country,method,totals){
+  const next=totals.shippingKnown ? JSON.stringify([rows,country,method,coupon,
+    Math.round(totals.couponDiscount*100),Math.round(totals.shipping*100),Math.round(totals.totalFinal*100)]) : null;
+  if(form.review!==next){
+    const confirm=form.querySelector('#confirmCartPrices');
+    if(confirm)confirm.checked=false;
+  }
+  form.review=next;
+}
+async function cartReviewHeader(cart,country,method,coupon){
+  const form=document.getElementById('checkoutForm');
+  const review=form?.review;
+  const checked=form?.querySelector('#confirmCartPrices');
+  if(checked&&!checked.checked){checked.focus();checked.reportValidity();return null;}
+  if(!review||form.reviewBlocked){showCartReview();return null;}
+  const [rows,region,fulfillment,code]=JSON.parse(review);
+  const sameCart=items=>JSON.stringify(rows)===JSON.stringify(cartReviewRows(items));
+  if(!sameCart(cart)||region!==country||fulfillment!==method||code!==coupon){showCartReview();return null;}
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(review));
+  if(form!==document.getElementById('checkoutForm')||form.review!==review||form.reviewBlocked||
+     !sameCart(getCart())||(getAppliedCoupon()?.code||'')!==coupon||(checked&&!checked.checked)){
+    showCartReview();return null;
+  }
+  return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+}
+
+
 function renderCheckoutPage(){
   const root = document.getElementById('checkoutRoot'); if (!root) return;
   const paymentReturn = new URLSearchParams(window.location.search).get('payment');
@@ -1148,6 +1214,26 @@ function renderCheckoutPage(){
     return;
   }
 
+  const unavailable=CATALOG&&cart.filter(item=>{
+    const product=findProduct(item.handle);
+    return !product||!matchVariant(product,item.opts||{});
+  });
+  if(unavailable?.length){
+    requireCartReview();
+    const messages={
+      pt:'Estas opções já não estão disponíveis. Remova-as do carrinho ou escolha outra opção.',
+      en:'These options are no longer available. Remove them from your cart or choose another option.',
+      fr:'Ces options ne sont plus disponibles. Retirez-les du panier ou choisissez une autre option.',
+      es:'Estas opciones ya no están disponibles. Elimínalas del carrito o elige otra opción.',
+      de:'Diese Varianten sind nicht mehr verfügbar. Entferne sie aus dem Warenkorb oder wähle eine andere Variante.',
+      it:'Queste opzioni non sono più disponibili. Rimuovile dal carrello o scegli un’altra opzione.'
+    };
+    const message=messages[document.documentElement.lang.slice(0,2)]||messages.en;
+    root.innerHTML='<div class="order-confirm" role="alert"><p>'+escapeHTML(message)+'</p>'+
+      unavailable.map(i=>'<p><strong>'+escapeHTML(i.title||i.handle)+'</strong> '+itemMetaHTML(i)+'</p>').join('')+
+      '<a class="btn-primary" href="cart.html">'+escapeHTML(uiTxt('your_cart'))+'</a></div>';
+    return;
+  }
   const draft = loadCheckoutDraft();
   let activePay = draft.pay;
   if (!activePay || ['paypal', 'mbway'].includes(activePay) || !['stripe', 'orange_money'].includes(activePay) || (activePay === 'orange_money' && resolveCountryCode(draft.country) !== 'GW')) {
@@ -1160,6 +1246,8 @@ function renderCheckoutPage(){
   const isInitialPT = savedCountryCode === 'PT';
   const initialMethod = (isInitialPT && draft.fulfillmentMethod === 'pickup') ? 'pickup' : 'delivery';
   const initialQuote = savedCountryCode ? shippingRateForCountry(savedCountryCode, initialMethod) : null;
+  const displayedRows=cartReviewRows(cart);
+  const displayedCoupon=getAppliedCoupon()?.code||'';
   const t = cartTotals(getAppliedCoupon(), initialQuote ? initialQuote.shippingCents / 100 : null);
   const selectCountryPrompt = uiTxt('shipping_select_country') || 'Select your country to calculate shipping.';
 
@@ -1265,6 +1353,7 @@ function renderCheckoutPage(){
       </div>
 
       <p class="sec-note">${uiTxt('secure_checkout_note')}</p>
+      ${cartReviewPending()?'<label class="cart-review"><input type="checkbox" id="confirmCartPrices" required> '+escapeHTML(cartReviewCopy()[2])+'</label>':''}
       <button type="submit" id="placeOrderBtn" class="btn-primary co-submit">${activePay === 'orange_money' ? uiTxt('submit_om_request') : uiTxt('pay_with_stripe')}</button>
       <p id="orderNote" class="order-note" role="status"></p>
     </div>
@@ -1288,6 +1377,7 @@ function renderCheckoutPage(){
 
   // ---- Restore persisted customer details ----
   const form = document.getElementById('checkoutForm');
+  recordCartReview(form,displayedRows,displayedCoupon,savedCountryCode,initialMethod,t);
   const baseTextFields = ['email','phone','first','last','notes'];
   const homeFields = ['address','apt','zip','city','district'];
 
@@ -1444,8 +1534,12 @@ function renderCheckoutPage(){
   }
 
   function applyTotalsDisplay(shippingCents, method = getFulfillmentMethod()){
+    if(form!==document.getElementById('checkoutForm'))return;
+    if(JSON.stringify(displayedRows)!==JSON.stringify(cartReviewRows(getCart()))||
+       displayedCoupon!==(getAppliedCoupon()?.code||'')){showCartReview();return;}
     const pending = uiTxt('shipping_select_country') || uiTxt('shipping_calc_checkout') || 'Select your country to calculate shipping.';
     if (!Number.isInteger(shippingCents) || shippingCents < 0) {
+      form.review=null;
       shippingAmount.textContent = pending;
       grandTotal.textContent = pending;
       return;
@@ -1457,6 +1551,7 @@ function renderCheckoutPage(){
       shippingAmount.textContent = money(totals.shipping, cur);
     }
     grandTotal.textContent = money(totals.totalFinal, cur);
+    recordCartReview(form,displayedRows,displayedCoupon,resolveCountryCode(countryInput.value),method,totals);
   }
 
   async function refreshShippingQuote(){
@@ -1477,6 +1572,7 @@ function renderCheckoutPage(){
     }
     if (countryInput.value !== code) countryInput.value = code;
     const localRate = shippingRateForCountry(code, method);
+    if(!localRate)applyTotalsDisplay(null,method);
     if (localRate) {
       applyTotalsDisplay(localRate.shippingCents, method);
     }
@@ -1919,16 +2015,20 @@ async function startStripeCheckout(customer, cart, note, btn, fulfillmentMethod 
     couponCode:getAppliedCoupon()?.code || '',
     fulfillmentMethod:method,
   };
+  const review=await cartReviewHeader(cart,countryCode,method,requestBody.couponCode);
+  if(!review)return false;
   const response = await fetch(CONFIG.stripeCheckoutURL, {
-    method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify(requestBody),
+    method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8','X-Cart-Review':review}, body:JSON.stringify(requestBody),
   });
   const result = await response.json();
+  if(response.status===409&&result.code==='cart_review_required'){showCartReview();return false;}
   if (!response.ok || !result.checkoutUrl){
     if (response.status===422 && typeof result.error==='string') throw new Error(result.error);
     throw new Error('Secure checkout could not be started. Your cart is unchanged.');
   }
   const checkoutURL = new URL(result.checkoutUrl);
   if (checkoutURL.protocol !== 'https:' || checkoutURL.hostname !== 'checkout.stripe.com') throw new Error('Invalid checkout destination.');
+  try{sessionStorage.removeItem('ash_review_required');}catch{}
   window.location.assign(checkoutURL.href);
 }
 
@@ -2035,7 +2135,11 @@ function placeOrder(btn){
 
   // Preserve Stripe flow unchanged.
   if (method === 'stripe') {
-    startStripeCheckout(customerData, cart, note, btn, fulfillmentMethod).catch(err=>{
+    startStripeCheckout(customerData, cart, note, btn, fulfillmentMethod).then(started=>{
+      if(started!==false)return;
+      if(btn){btn.textContent=uiTxt('pay_with_stripe');btn.disabled=false;}
+      checkoutSubmitting=false;
+    }).catch(err=>{
       if (note){ note.textContent = err.message; note.className='order-note error'; }
       if (btn){ btn.textContent = uiTxt('pay_with_stripe'); btn.disabled = false; }
       checkoutSubmitting = false;
@@ -2043,6 +2147,13 @@ function placeOrder(btn){
     return;
   }
 
+  // With server orders enabled, only the capturing handler may send a request.
+  if(CONFIG.orderRequestsEnabled){
+    if(note){note.textContent=cartReviewCopy()[0];note.className='order-note error';}
+    if(btn){btn.textContent=uiTxt('submit_om_request');btn.disabled=false;}
+    checkoutSubmitting=false;
+    return;
+  }
   // Orange Money flow
   const waUrl = `https://wa.me/${CONFIG.whatsapp}?text=${encodeURIComponent(text)}`;
 

@@ -685,6 +685,9 @@ html.js .reveal.in{opacity:1;transform:none}
 .pay-pending{color:var(--gold-d);font-size:.88rem}
 .sec-note{font-size:.78rem;color:var(--muted);margin:1rem 0}
 .co-submit{width:100%;padding:1rem;font-size:1.05rem}
+.cart-review{display:flex;align-items:flex-start;gap:.65rem;margin:1rem 0;padding:1rem;border:1px solid var(--gold);line-height:1.5;cursor:pointer}
+.cart-review input[type="checkbox"]{width:1.15rem;height:1.15rem;flex:none;margin:.1rem 0 0}
+.order-note.error .btn-secondary{display:block;margin:.75rem auto}
 .order-note{font-size:.9rem;text-align:center;margin-top:1rem}
 .order-note.ok{color:var(--gold-d);font-weight:600}
 .checkout-empty,.order-confirm{text-align:center;padding:2.5rem 1rem;max-width:580px;margin:0 auto}

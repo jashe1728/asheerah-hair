@@ -23,17 +23,25 @@
     if(!validateCheckout(event.target)){focusFirstError(event.target);return;}
     if(!token){show(msg(0));return;}
     const val=id=>document.getElementById(id).value.trim();
-    const request={language:language()||'pt',customer:{name:val('coFirst')+' '+val('coLast'),email:val('coEmail'),phone:val('coPhone'),country:resolveCountryCode(val('coCountry'))||val('coCountry'),address:[val('coAddr'),val('coApt')].filter(Boolean).join(', '),city:[val('coCity'),val('coDistrict')].filter(Boolean).join(', '),postalCode:val('coZip'),notes:val('coNotes')},items:getCart().map(i=>({handle:i.handle,options:i.opts,quantity:i.qty})),couponCode:getAppliedCoupon()?.code||'',fulfillmentMethod:'delivery'};
+    const cart=getCart();
+    const request={language:language()||'pt',customer:{name:val('coFirst')+' '+val('coLast'),email:val('coEmail'),phone:val('coPhone'),country:resolveCountryCode(val('coCountry'))||val('coCountry'),address:[val('coAddr'),val('coApt')].filter(Boolean).join(', '),city:[val('coCity'),val('coDistrict')].filter(Boolean).join(', '),postalCode:val('coZip'),notes:val('coNotes')},items:cart.map(i=>({handle:i.handle,options:i.opts,quantity:i.qty})),couponCode:getAppliedCoupon()?.code||'',fulfillmentMethod:'delivery'};
     // Reuse the reference after a network error, but never for a changed request.
     const fingerprint=JSON.stringify(request);let previous;try{previous=JSON.parse(sessionStorage.getItem('ah-order-request')||'null');}catch{}
     const requestId=previous?.fingerprint===fingerprint?previous.id:crypto.randomUUID();
     sessionStorage.setItem('ah-order-request',JSON.stringify({id:requestId,fingerprint}));
     busy=true;btn.disabled=true;
+    let attempted=false;
     try{
-      const response=await fetch(new URL('/request-orange-money',CONFIG.stripeCheckoutURL),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...request,requestId,turnstileToken:token})});
-      const result=await response.json();if(!response.ok||!result.ok)throw new Error('Request failed');
+      const review=await cartReviewHeader(cart,request.customer.country,request.fulfillmentMethod,request.couponCode);
+      if(!review){btn.disabled=false;return;}
+      attempted=true;
+      const response=await fetch(new URL('/request-orange-money',CONFIG.stripeCheckoutURL),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8','X-Cart-Review':review},body:JSON.stringify({...request,requestId,turnstileToken:token})});
+      const result=await response.json();
+      if(response.status===409&&result.code==='cart_review_required'){showCartReview();btn.disabled=false;return;}
+      if(!response.ok||!result.ok)throw new Error('Request failed');
+      try{sessionStorage.removeItem('ash_review_required');}catch{}
       submitted=true;show(msg(1)+'#'+result.orderId.slice(-8).toUpperCase(),true);
     }catch{show(msg(2));btn.disabled=false;}
-    finally{busy=false;token='';if(widget!==undefined)window.turnstile.reset(widget);}
+    finally{busy=false;if(attempted){token='';if(widget!==undefined)window.turnstile.reset(widget);}}
   },true);
 })();
