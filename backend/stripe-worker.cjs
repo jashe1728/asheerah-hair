@@ -275,7 +275,7 @@ async function forwardToGas(env, payload, target=env.GAS_WEBHOOK_URL, timeoutMs=
 }
 
 function json(data, status=200, origin='*') {
-  return new Response(JSON.stringify(data), { status, headers: { 'content-type':'application/json; charset=utf-8', 'cache-control':'no-store', 'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer', 'access-control-allow-origin':origin, 'access-control-allow-methods':'POST,GET,OPTIONS', 'access-control-allow-headers':'content-type,authorization', 'vary':'Origin' } });
+  return new Response(JSON.stringify(data), { status, headers: { 'content-type':'application/json; charset=utf-8', 'cache-control':'no-store', 'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer', 'access-control-allow-origin':origin, 'access-control-allow-methods':'POST,GET,OPTIONS', 'access-control-allow-headers':'content-type,authorization,x-cart-review', 'vary':'Origin' } });
 }
 function allowedSiteOrigin(env, origin){
   const configured=String(env.SITE_ORIGINS||env.SITE_ORIGIN||'').split(',').map(x=>x.trim()).filter(Boolean);
@@ -399,6 +399,25 @@ async function stripePost(path, params, secret, idempotencyKey, timeoutMs=DEFAUL
   }
   return data;
 }
+// Compare the EUR amounts shown by the storefront with the result of the
+// normal catalog lookup. This is a consistency check, never a pricing input.
+function matchesCartReview(request, checkout, env) {
+  const supplied = request.headers.get('x-cart-review');
+  if (supplied === null) return env.REQUIRE_CART_REVIEW !== '1';
+  const lines = checkout.orderItems.map(({handle,opts,qty,unitCents}) =>
+    [handle,...['opt1','opt2','opt3','opt4'].map(k=>String(opts[k] || '')),qty,unitCents]);
+  const review = [lines,checkout.countryCode,checkout.fulfillmentMethod,checkout.couponCode,
+    checkout.discountCents,checkout.shippingCents,checkout.totalCents];
+  return supplied === crypto.createHash('sha256').update(JSON.stringify(review)).digest('hex');
+}
+function reviewRequired(origin) {
+  return json({code:'cart_review_required',error:'Refresh the cart and review the current prices before continuing.'},409,origin);
+}
+function staleSelection(request, error) {
+  return request.headers.has('x-cart-review') &&
+    ['Unknown product','Unknown product variant','Invalid ambassador coupon'].includes(error.message);
+}
+
 async function handleRequest(request, env) {
   const url = new URL(request.url);
   if(url.pathname==='/public/csp-report')return publicSecurity.csp(request,env);
@@ -452,7 +471,7 @@ async function handleRequest(request, env) {
   if (!origin && url.pathname.startsWith('/review-media/') && request.method === 'GET') return handleReviewRequest(request, url, env, '*');
   const allowedOrigin = allowedSiteOrigin(env, origin);
   if (!allowedOrigin) return json({ error:'Origin not allowed' }, 403, 'null');
-  if (request.method === 'OPTIONS') return new Response(null, { status:204, headers:{ 'access-control-allow-origin':allowedOrigin, 'access-control-allow-methods':'POST,GET,OPTIONS', 'access-control-allow-headers':'content-type,authorization', 'vary':'Origin' } });
+  if (request.method === 'OPTIONS') return new Response(null, { status:204, headers:{ 'access-control-allow-origin':allowedOrigin, 'access-control-allow-methods':'POST,GET,OPTIONS', 'access-control-allow-headers':'content-type,authorization,x-cart-review', 'vary':'Origin' } });
   if (url.pathname.startsWith('/public/')) {
     if (request.method !== 'POST') return json({ error:'Method not allowed' }, 405, allowedOrigin);
     if (!env.GAS_WEBHOOK_URL || !env.WORKER_GAS_SECRET) return json({ error:'Public form service is not configured' }, 503, allowedOrigin);
@@ -497,6 +516,7 @@ async function handleRequest(request, env) {
     try {
       const checkout=normalizeCheckoutRequest(input,await readCatalog(env),env);
       if(checkout.countryCode!=='GW')return json({error:'Orange Money is only available in Guinea-Bissau'},422,allowedOrigin);
+      if(!matchesCartReview(request,checkout,env))return reviewRequired(allowedOrigin);
       const digest=crypto.createHash('sha256').update(JSON.stringify(checkout)).digest('hex');
       let order=await orderEmail.readOrder(env,id);
       if(order && (order.method!=='orange_money'||order.requestDigest!==digest))return json({error:'Request reference already used'},409,allowedOrigin);
@@ -515,7 +535,10 @@ async function handleRequest(request, env) {
       // Delivery failure must not tell a customer their already-persisted request was lost.
       let emailSent=false;try{await orderEmail.deliver(env,order);emailSent=true;}catch{console.error('Manual order email queued: '+id);}
       return json({ok:true,orderId:id,status:'awaiting_payment',emailSent},200,allowedOrigin);
-    }catch{return json({error:'Unable to record the request'},502,allowedOrigin);}
+    }catch(err){
+      if(staleSelection(request,err))return reviewRequired(allowedOrigin);
+      return json({error:'Unable to record the request'},502,allowedOrigin);
+    }
   }
   if (url.pathname === '/shipping-quote') {
     if (request.method !== 'POST') return json({ error:'Method not allowed' }, 405, allowedOrigin);
@@ -564,6 +587,7 @@ async function handleRequest(request, env) {
     const catalog = await readCatalog(env);
     stage = 'validate_cart';
     const checkout = normalizeCheckoutRequest(input, catalog, env);
+    if (!matchesCartReview(request,checkout,env)) return reviewRequired(allowedOrigin);
     orderId = crypto.randomUUID();
     if (env.ORDER_EMAIL_ENABLED === '1') {
       stage = 'record_snapshot';
@@ -658,6 +682,7 @@ async function handleRequest(request, env) {
     await forwardToGas(env, { action:'stripe_session_created', orderId, sessionId:session.id });
     return json({ checkoutUrl:session.url, orderId }, 200, allowedOrigin);
   } catch (err) {
+    if (stage === 'validate_cart' && staleSelection(request,err)) return reviewRequired(allowedOrigin);
     const failureStage = safeFailureStage(stage);
     const failureReason = safeFailureReason(err, failureStage);
     // A deadline does not prove that a remote operation was cancelled.

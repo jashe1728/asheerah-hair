@@ -66,9 +66,9 @@ test('saved carts refresh both sale and original prices without changing quantit
  const start=source.indexOf('function refreshCartPrices(){'),end=source.indexOf('function findProduct(',start);
  const p=catalog.products.find(p=>p.handle===cases[0][0]),v=p.variants[0];
  const opts={opt1:v.opt1,opt2:v.opt2,opt3:v.opt3,opt4:v.opt4};
- const cart=[{handle:p.handle,opts,qty:2,priceEur:199.99,compareEur:null}];let saves=0;
- const context={getCart:()=>cart,saveCart:()=>saves++,findProduct:handle=>catalog.products.find(p=>p.handle===handle),variantPricing:(p,opts)=>{const v=p.variants.find(v=>Object.keys(opts).every(k=>v[k]===opts[k]));return {found:!!v,priceEur:v?.price_eur,compareEur:v?.compare_eur};}};
+ const cart=[{handle:p.handle,opts,qty:2,priceEur:199.99,compareEur:null}];let saves=0,reviews=0;
+ const context={requireCartReview:()=>reviews++,getCart:()=>cart,saveCart:()=>saves++,findProduct:handle=>catalog.products.find(p=>p.handle===handle),variantPricing:(p,opts)=>{const v=p.variants.find(v=>Object.keys(opts).every(k=>v[k]===opts[k]));return {found:!!v,priceEur:v?.price_eur,compareEur:v?.compare_eur};}};
  vm.createContext(context);vm.runInContext(source.slice(start,end),context);context.refreshCartPrices();
  assert.equal(cart[0].priceEur,246.99);assert.equal(cart[0].compareEur,266.99);assert.equal(cart[0].qty,2);assert.deepEqual(cart[0].opts,opts);assert.equal(saves,1);
- context.refreshCartPrices();assert.equal(saves,1);
+ context.refreshCartPrices();assert.equal(saves,1);assert.equal(reviews,1);
 });

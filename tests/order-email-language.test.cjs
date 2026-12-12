@@ -9,7 +9,7 @@ const input={customer:{name:'Test',email:'test@example.com',phone:'123456789',co
 test('Stripe frontend captures the selected document language at submission time',async()=>{
  const fs=require('fs'),vm=require('vm'),source=fs.readFileSync(require.resolve('../assets/js/app.js'),'utf8');
  const start=source.indexOf('async function startStripeCheckout('),end=source.indexOf('function placeOrder(',start);
- let sent;const context={URL,CONFIG:{stripeCheckoutURL:'https://worker.example/create-checkout-session'},document:{documentElement:{lang:'fr'}},resolveCountryCode:()=> 'FR',getAppliedCoupon:()=>null,window:{location:{assign(){}}},fetch:async(url,opts)=>{sent=JSON.parse(opts.body);return {ok:true,json:async()=>({checkoutUrl:'https://checkout.stripe.com/c/pay/test'})};}};
+ let sent;const context={cartReviewHeader:async()=> 'a'.repeat(64),URL,CONFIG:{stripeCheckoutURL:'https://worker.example/create-checkout-session'},document:{documentElement:{lang:'fr'}},resolveCountryCode:()=> 'FR',getAppliedCoupon:()=>null,window:{location:{assign(){}}},fetch:async(url,opts)=>{sent=JSON.parse(opts.body);return {ok:true,json:async()=>({checkoutUrl:'https://checkout.stripe.com/c/pay/test'})};}};
  vm.createContext(context);vm.runInContext(source.slice(start,end),context);
  for(const lang of languages){context.document.documentElement.lang=lang;await context.startStripeCheckout({...input.customer,zip:'1000'},[{handle:'wig',opts:{opt1:'16'},qty:1}]);assert.equal(sent.language,lang);}
 });
