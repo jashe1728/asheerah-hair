@@ -1,4 +1,5 @@
 'use strict';
+const {readCatalog}=require('./catalog.cjs');
 const security=require('./public-security.cjs');
 const PREFIX='monitoring/checkout/';
 const LATEST=PREFIX+'latest.json';
@@ -37,11 +38,9 @@ async function stripeAuthCheck(env){
 }
 async function catalogCheck(env){
  if(!env.CATALOG_URL)return {status:'degraded',reason:'missing_configuration'};
- const result=await readJson(env.CATALOG_URL,{method:'GET',headers:{Accept:'application/json'}},timeoutMs(env));
- if(!result.ok)return {status:'degraded',reason:'http_error'};
- const products=result.body?.products;
- const valid=result.body?.currency==='EUR'&&Array.isArray(products)&&products.length>0&&products.every(p=>typeof p.handle==='string'&&p.handle.length>0&&Array.isArray(p.variants)&&p.variants.length>0&&p.variants.every(v=>Number.isFinite(Number(v.price_eur))&&Number(v.price_eur)>0));
- return valid?{status:'healthy',reason:'catalog_shape_valid'}:{status:'degraded',reason:'invalid_catalog'};
+ try{await readCatalog(env,timeoutMs(env));}
+ catch(error){return {status:'degraded',reason:error.monitorReason||'request_failed'};}
+ return {status:'healthy',reason:'catalog_shape_valid'};
 }
 async function orderAnomalies(env,now){
  if(!env.REVIEW_MEDIA)return {status:'unknown',reason:'storage_unavailable',scanned:0,stalledCount:0,failedCount:0,partial:true};

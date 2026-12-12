@@ -264,12 +264,12 @@ test('Stripe signature rejects tampered and stale webhook bodies',()=>{
 test('checkout handler creates Stripe Session with server-priced line items, separate Shipping charge, and locked destination country',async()=>{
   const oldFetch=global.fetch;let stripeBody='';let stripeAuthOk=false;const gasForwards=[];
   global.fetch=async(url,options)=>{
-    if(url==='https://catalog.example/catalog.json')return Response.json(catalog);
+    if(url==='https://asheerahhair.com/catalog.json')return Response.json(catalog);
     if(url==='https://gas.example/exec'){gasForwards.push(JSON.parse(options.body));return Response.json({ok:true});}
     stripeAuthOk=options.headers.authorization==='Bearer sk_test_fake';stripeBody=options.body;
     return Response.json({id:'cs_test_123',url:'https://checkout.stripe.com/c/pay/cs_test'});
   };
-  const env={SITE_ORIGIN:'https://jashe1728.github.io',SITE_BASE_URL:'https://jashe1728.github.io/asheerah-hair',CATALOG_URL:'https://catalog.example/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
+  const env={SITE_ORIGIN:'https://jashe1728.github.io',SITE_BASE_URL:'https://jashe1728.github.io/asheerah-hair',CATALOG_URL:'https://asheerahhair.com/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
   try{
     const response=await handleRequest(new Request('https://worker.example/create-checkout-session',{method:'POST',headers:{Origin:env.SITE_ORIGIN,'Content-Type':'text/plain'},body:JSON.stringify({...request('Mozambique'),language:'de-DE'})}),env);
     const result=await response.json();
@@ -303,12 +303,12 @@ test('checkout handler creates Stripe Session with server-priced line items, sep
 test('checkout handler creates Stripe Session for PT pickup with zero shipping and no shipping address collection',async()=>{
   const oldFetch=global.fetch;let stripeBody='';let stripeAuthOk=false;const gasForwards=[];
   global.fetch=async(url,options)=>{
-    if(url==='https://catalog.example/catalog.json')return Response.json(catalog);
+    if(url==='https://asheerahhair.com/catalog.json')return Response.json(catalog);
     if(url==='https://gas.example/exec'){gasForwards.push(JSON.parse(options.body));return Response.json({ok:true});}
     stripeAuthOk=options.headers.authorization==='Bearer sk_test_fake';stripeBody=options.body;
     return Response.json({id:'cs_test_pickup',url:'https://checkout.stripe.com/c/pay/cs_test_pickup'});
   };
-  const env={SITE_ORIGIN:'https://jashe1728.github.io',SITE_BASE_URL:'https://jashe1728.github.io/asheerah-hair',CATALOG_URL:'https://catalog.example/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
+  const env={SITE_ORIGIN:'https://jashe1728.github.io',SITE_BASE_URL:'https://jashe1728.github.io/asheerah-hair',CATALOG_URL:'https://asheerahhair.com/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
   const pickupBody={
     customer:{
       name:'Maria Santos',
@@ -406,7 +406,7 @@ test('GAS rejection before Stripe preserves safe stage/reason on private R2 fail
     let stripeCalls=0;
     console.error=(...args)=>logs.push(args.join(' '));
     global.fetch=async(url,options)=>{
-      if(url==='https://catalog.example/catalog.json')return Response.json(catalog);
+      if(url==='https://asheerahhair.com/catalog.json')return Response.json(catalog);
       if(url==='https://gas.example/exec'){
         const payload=JSON.parse(JSON.parse(options.body).payload);
         gasActions.push(payload.action);
@@ -419,7 +419,7 @@ test('GAS rejection before Stripe preserves safe stage/reason on private R2 fail
     const env={
       SITE_ORIGIN:'https://asheerahhair.com',
       SITE_BASE_URL:'https://asheerahhair.com',
-      CATALOG_URL:'https://catalog.example/catalog.json',
+      CATALOG_URL:'https://asheerahhair.com/catalog.json',
       STRIPE_SECRET_KEY:'sk_test_fake',
       STRIPE_WEBHOOK_SECRET:'whsec_test',
       WORKER_GAS_SECRET:'gas_test',
@@ -477,7 +477,7 @@ test('GAS timeout before Stripe and hanging catch cleanup respect bounded upstre
   let stripeCalls=0;
   console.error=(...args)=>logs.push(args.join(' '));
   global.fetch=async(url,options)=>{
-    if(url==='https://catalog.example/catalog.json')return Response.json(catalog);
+    if(url==='https://asheerahhair.com/catalog.json')return Response.json(catalog);
     if(url==='https://gas.example/exec'){
       const payload=JSON.parse(JSON.parse(options.body).payload);
       gasActions.push(payload.action);
@@ -495,7 +495,7 @@ test('GAS timeout before Stripe and hanging catch cleanup respect bounded upstre
   const env={
     SITE_ORIGIN:'https://asheerahhair.com',
     SITE_BASE_URL:'https://asheerahhair.com',
-    CATALOG_URL:'https://catalog.example/catalog.json',
+    CATALOG_URL:'https://asheerahhair.com/catalog.json',
     STRIPE_SECRET_KEY:'sk_test_fake',
     STRIPE_WEBHOOK_SECRET:'whsec_test',
     WORKER_GAS_SECRET:'gas_test',

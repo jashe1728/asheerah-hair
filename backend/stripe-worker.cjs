@@ -9,7 +9,8 @@ const MAX_QTY = 10;
 const MAX_REVIEW_BODY_BYTES = 22 * 1024 * 1024;
 const MAX_REVIEW_MEDIA_FILES = 3;
 const MAX_REVIEW_MEDIA_BYTES = 8 * 1024 * 1024;
-const DEFAULT_UPSTREAM_TIMEOUT_MS = 10_000;
+const { DEFAULT_UPSTREAM_TIMEOUT_MS, upstreamTimeoutMs, withDeadline } = require('./upstream.cjs');
+const { readCatalog } = require('./catalog.cjs');
 const DEFAULT_CLEANUP_TIMEOUT_MS = 4_000;
 const SAFE_FAILURE_STAGES = Object.freeze(['catalog','validate_cart','record_snapshot','record_pending','create_stripe_session','record_session_snapshot','record_session']);
 const SAFE_FAILURE_REASONS = Object.freeze(['catalog_timeout','catalog_unavailable','validation_failed','storage_timeout','gas_timeout','gas_http_error','gas_non_json_response','gas_auth_rejected','gas_invalid_order_details','gas_invalid_pending_order','gas_invalid_discount','gas_invalid_fulfillment','gas_order_amount_conflict','gas_invalid_checkout_session','gas_pending_order_not_found','gas_order_already_paid','gas_unsupported_action','gas_record_error','stripe_timeout','stripe_request_failed','unclassified']);
@@ -25,28 +26,6 @@ const GAS_ERROR_REASONS = Object.freeze({
   'Order already paid': 'gas_order_already_paid',
   'Unsupported worker action': 'gas_unsupported_action',
 });
-function upstreamTimeoutMs(env, key = 'UPSTREAM_TIMEOUT_MS', fallback = DEFAULT_UPSTREAM_TIMEOUT_MS) {
-  const n = Number(env && env[key]);
-  return Number.isFinite(n) && n >= 1 && n <= 30_000 ? Math.floor(n) : fallback;
-}
-async function withDeadline(operation, timeoutMs, timeoutDiagnostic) {
-  const controller = new AbortController();
-  let timer;
-  const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const err = new Error('Upstream operation timed out');
-      err.diagnostic = timeoutDiagnostic;
-      reject(err);
-      controller.abort();
-    }, timeoutMs);
-  });
-  try {
-    // The race also bounds adapters/storage that do not implement AbortSignal.
-    return await Promise.race([Promise.resolve().then(() => operation(controller.signal)), deadline]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 async function fetchJsonWithTimeout(url, options, timeoutMs, timeoutDiagnostic) {
   return withDeadline(async signal => {
     const response = await fetch(url, { ...options, signal });
@@ -516,9 +495,7 @@ async function handleRequest(request, env) {
     if(!await verifyTurnstile(request,new Map([['turnstileToken',token]]),env,allowedOrigin,'order_request'))return json({error:'Please complete the security check'},403,allowedOrigin);
     delete input.requestId; delete input.turnstileToken;
     try {
-      const catalogResponse=await fetch(env.CATALOG_URL);
-      if(!catalogResponse.ok)throw new Error('Catalog unavailable');
-      const checkout=normalizeCheckoutRequest(input,await catalogResponse.json(),env);
+      const checkout=normalizeCheckoutRequest(input,await readCatalog(env),env);
       if(checkout.countryCode!=='GW')return json({error:'Orange Money is only available in Guinea-Bissau'},422,allowedOrigin);
       const digest=crypto.createHash('sha256').update(JSON.stringify(checkout)).digest('hex');
       let order=await orderEmail.readOrder(env,id);
@@ -584,14 +561,9 @@ async function handleRequest(request, env) {
   let stripeAttempted = false;
   let createdSessionId = '';
   try {
-    const catalogResponse = await fetchJsonWithTimeout(env.CATALOG_URL, { headers:{ accept:'application/json' } }, upstreamTimeoutMs(env), 'catalog_timeout');
-    if (!catalogResponse.ok || !catalogResponse.data) {
-      const err = new Error('Catalog unavailable');
-      err.diagnostic = 'catalog_unavailable';
-      throw err;
-    }
+    const catalog = await readCatalog(env);
     stage = 'validate_cart';
-    const checkout = normalizeCheckoutRequest(input, catalogResponse.data, env);
+    const checkout = normalizeCheckoutRequest(input, catalog, env);
     orderId = crypto.randomUUID();
     if (env.ORDER_EMAIL_ENABLED === '1') {
       stage = 'record_snapshot';

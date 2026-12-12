@@ -1,4 +1,5 @@
 'use strict';
+const {readCatalog}=require('./catalog.cjs');
 const auth=require('./management-auth.cjs');
 const ID=/^[a-f0-9-]{36}$/i;
 const snapshotKey=id=>'business-orders/'+id+'.json';
@@ -108,8 +109,8 @@ async function createManual(request,env,user,url){
   const key=quoteKey(env);if(!key)return response({error:'Criação não configurada.'},503);
   const quote=verifyQuote(quoteId,key,user,{channel,...checkoutInput});
   if(!quote)return response({error:'O orçamento mudou ou expirou. Revê novamente.',code:'manual_quote_rejected'},422);
-  const result=await fetch(env.CATALOG_URL,{headers:{accept:'application/json'}});if(!result.ok)return response({error:'Catálogo indisponível.'},503);
-  let checkout;try{checkout=require('./stripe-worker.cjs').normalizeCheckoutRequest(checkoutInput,await result.json(),env);}catch{return response({error:'Dados ou produto inválidos.'},400);}
+  const catalog=await readCatalog(env);
+  let checkout;try{checkout=require('./stripe-worker.cjs').normalizeCheckoutRequest(checkoutInput,catalog,env);}catch{return response({error:'Dados ou produto inválidos.'},400);}
   if(quote.price!==quoteDigest(key,'pricing',manualPricing(checkout)))return response({error:'O preço mudou. Revê novamente.',code:'manual_quote_rejected'},422);
   const order={version:1,id,createdAt:new Date().toISOString(),createdBy:user,channel,manualRequestHash:digest,method:'manual_dashboard',status:'awaiting_payment',language:checkout.language,customer:checkout.customer,items:checkout.orderItems,subtotalCents:checkout.subtotalCents,discountCents:checkout.discountCents,shippingCents:checkout.shippingCents,totalCents:checkout.totalCents,couponCode:checkout.couponCode,fulfillmentMethod:checkout.fulfillmentMethod,fulfillmentAddress:checkout.fulfillmentAddress};
   const written=await env.REVIEW_MEDIA.put(storageKey,JSON.stringify(order),{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
@@ -137,8 +138,8 @@ async function quoteManual(request,env,user,url){
  if(!input||typeof input!=='object'||Array.isArray(input)||!['whatsapp','instagram'].includes(input.channel))return response({error:'Pedido inválido.'},400);
  const {channel,...checkoutInput}=input;
  try{
-  const result=await fetch(env.CATALOG_URL,{headers:{accept:'application/json'}});if(!result.ok)return response({error:'Catálogo indisponível.'},503);
-  let checkout;try{checkout=require('./stripe-worker.cjs').normalizeCheckoutRequest(checkoutInput,await result.json(),env);}catch{return response({error:'Dados ou produto inválidos.'},400);}
+  const catalog=await readCatalog(env);
+  let checkout;try{checkout=require('./stripe-worker.cjs').normalizeCheckoutRequest(checkoutInput,catalog,env);}catch{return response({error:'Dados ou produto inválidos.'},400);}
   const key=quoteKey(env);if(!key)return response({error:'Criação não configurada.'},503);
   const pricing=manualPricing(checkout),quoteId=signQuote(key,user,{channel,...checkoutInput},pricing);
   return response({quoteId,...pricing});
@@ -169,7 +170,7 @@ async function handle(request,env){
  if(path==='/management-api/newsletter'||path.startsWith('/management-api/newsletter/'))return require('./newsletter.cjs').handle(request,env,user);
  if(request.method==='GET'&&path==='/management-api/manual-catalog'){
   if(!env.CATALOG_URL)return response({error:'Catálogo não configurado.'},503);
-  try{const result=await fetch(env.CATALOG_URL,{headers:{accept:'application/json'}});if(!result.ok)throw Error('catalog');return response(await result.json());}catch{return response({error:'Catálogo indisponível.'},503);}
+  try{return response(await readCatalog(env));}catch{return response({error:'Catálogo indisponível.'},503);}
  }
  if(request.method==='GET'&&path==='/management-api/manual-order-status'){
   const key=request.headers.get('Idempotency-Key')||'';if(!/^[a-zA-Z0-9_-]{32,128}$/.test(key))return response({error:'Chave inválida.'},400);
