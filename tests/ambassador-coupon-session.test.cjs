@@ -8,13 +8,13 @@ test('Stripe checkout applies a server-validated EUR 10 MIDANABT discount to mer
   const oldFetch=global.fetch;
   let sessionParams,pending;
   global.fetch=async(url,options)=>{
-    if(url==='https://catalog.example/catalog.json') return Response.json(catalog);
+    if(url==='https://asheerahhair.com/catalog.json') return Response.json(catalog);
     if(url==='https://gas.example/exec'){const forwarded=JSON.parse(JSON.parse(options.body).payload);if(forwarded.action==='stripe_pending')pending=forwarded;return Response.json({ok:true});}
     const params=new URLSearchParams(options.body);
     if(url==='https://api.stripe.com/v1/checkout/sessions'){sessionParams=params;return Response.json({id:'cs_test_coupon',url:'https://checkout.stripe.com/c/pay/cs_test_coupon'});}
     throw new Error(`Unexpected fetch ${url}`);
   };
-  const env={SITE_ORIGIN:'https://asheerahhair.com',SITE_BASE_URL:'https://asheerahhair.com',CATALOG_URL:'https://catalog.example/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
+  const env={SITE_ORIGIN:'https://asheerahhair.com',SITE_BASE_URL:'https://asheerahhair.com',CATALOG_URL:'https://asheerahhair.com/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
   const body={customer:{name:'Buyer',email:'buyer@example.com',phone:'+351900000000',country:'PT',address:'Rua A',city:'Lisbon',postalCode:'1000-001'},items:[{handle:'sample-wig',options:{opt1:'18',opt2:'HD'},quantity:1}],couponCode:'MIDANABT'};
   try{
     const response=await handleRequest(new Request('https://worker.example/create-checkout-session',{method:'POST',headers:{Origin:env.SITE_ORIGIN,'Content-Type':'text/plain'},body:JSON.stringify(body)}),env);
@@ -47,13 +47,13 @@ test('Stripe checkout applies a server-validated EUR 15 ambassador discount to m
   const oldFetch=global.fetch;
   let sessionParams,pending;
   global.fetch=async(url,options)=>{
-    if(url==='https://catalog.example/catalog.json') return Response.json(catalog);
+    if(url==='https://asheerahhair.com/catalog.json') return Response.json(catalog);
     if(url==='https://gas.example/exec'){const forwarded=JSON.parse(JSON.parse(options.body).payload);if(forwarded.action==='stripe_pending')pending=forwarded;return Response.json({ok:true});}
     const params=new URLSearchParams(options.body);
     if(url==='https://api.stripe.com/v1/checkout/sessions'){sessionParams=params;return Response.json({id:'cs_test_coupon',url:'https://checkout.stripe.com/c/pay/cs_test_coupon'});}
     throw new Error(`Unexpected fetch ${url}`);
   };
-  const env={SITE_ORIGIN:'https://asheerahhair.com',SITE_BASE_URL:'https://asheerahhair.com',CATALOG_URL:'https://catalog.example/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
+  const env={SITE_ORIGIN:'https://asheerahhair.com',SITE_BASE_URL:'https://asheerahhair.com',CATALOG_URL:'https://asheerahhair.com/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
   const body={customer:{name:'Buyer',email:'buyer@example.com',phone:'+351900000000',country:'PT',address:'Rua A',city:'Lisbon',postalCode:'1000-001'},items:[{handle:'sample-wig',options:{opt1:'18',opt2:'HD'},quantity:1}],couponCode:'ONIKAAH'};
   try{
     const response=await handleRequest(new Request('https://worker.example/create-checkout-session',{method:'POST',headers:{Origin:env.SITE_ORIGIN,'Content-Type':'text/plain'},body:JSON.stringify(body)}),env);
@@ -72,10 +72,10 @@ test('Stripe checkout applies a server-validated EUR 15 ambassador discount to m
 test('Stripe checkout rejects removed old coupon codes',async()=>{
   const oldFetch=global.fetch;
   global.fetch=async(url)=>{
-    if(url==='https://catalog.example/catalog.json') return Response.json(catalog);
+    if(url==='https://asheerahhair.com/catalog.json') return Response.json(catalog);
     throw new Error(`Unexpected fetch ${url}`);
   };
-  const env={SITE_ORIGIN:'https://asheerahhair.com',SITE_BASE_URL:'https://asheerahhair.com',CATALOG_URL:'https://catalog.example/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
+  const env={SITE_ORIGIN:'https://asheerahhair.com',SITE_BASE_URL:'https://asheerahhair.com',CATALOG_URL:'https://asheerahhair.com/catalog.json',STRIPE_SECRET_KEY:'sk_test_fake',STRIPE_WEBHOOK_SECRET:'whsec_test',WORKER_GAS_SECRET:'gas_test',GAS_WEBHOOK_URL:'https://gas.example/exec'};
   const body={customer:{name:'Buyer',email:'buyer@example.com',phone:'+351900000000',country:'PT',address:'Rua A',city:'Lisbon',postalCode:'1000-001'},items:[{handle:'sample-wig',options:{opt1:'18',opt2:'HD'},quantity:1}],couponCode:'ONIKA10'};
   try{
     const response=await handleRequest(new Request('https://worker.example/create-checkout-session',{method:'POST',headers:{Origin:env.SITE_ORIGIN,'Content-Type':'text/plain'},body:JSON.stringify(body)}),env);

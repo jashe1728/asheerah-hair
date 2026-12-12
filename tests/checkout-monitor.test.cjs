@@ -4,7 +4,7 @@ const {run,LATEST}=require('../backend/checkout-monitor.cjs');
 const {bucket}=require('./helpers/mock-r2.cjs');
 const {gasHarness}=require('./helpers/gas-harness.cjs');
 const NOW=Date.parse('2026-10-25T16:00:00Z');
-function environment(){return {WORKER_GAS_SECRET:'monitor-test-secret',STRIPE_SECRET_KEY:'synthetic-secret-never-store',GAS_WEBHOOK_URL:'https://accounting.example.invalid',MANUAL_ORDER_GAS_URL:'https://accounting.example.invalid',CATALOG_URL:'https://catalog.example.invalid/catalog.json',REVIEW_MEDIA:bucket(),CHECKOUT_MONITOR_TIMEOUT_MS:250};}
+function environment(){return {WORKER_GAS_SECRET:'monitor-test-secret',STRIPE_SECRET_KEY:'synthetic-secret-never-store',GAS_WEBHOOK_URL:'https://accounting.example.invalid',MANUAL_ORDER_GAS_URL:'https://accounting.example.invalid',CATALOG_URL:'https://asheerahhair.com/catalog.json',REVIEW_MEDIA:bucket(),CHECKOUT_MONITOR_TIMEOUT_MS:250};}
 function mock(t,env,change={}){
  const original=global.fetch,calls=[];const gas=gasHarness(env.WORKER_GAS_SECRET);
  global.fetch=async(url,options={})=>{

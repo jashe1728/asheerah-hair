@@ -1,0 +1,50 @@
+'use strict';
+const { upstreamTimeoutMs, withDeadline } = require('./upstream.cjs');
+
+// Keep this independent of the configured URL. A stale deployment variable must
+// never silently send authoritative price reads back through a redirect.
+const CATALOG_URL = 'https://asheerahhair.com/catalog.json';
+
+function unavailable(reason) {
+  const error = new Error('Catalog unavailable');
+  error.diagnostic = 'catalog_unavailable';
+  error.monitorReason = reason;
+  return error;
+}
+
+function validCatalog(data) {
+  return data?.currency === 'EUR' && Array.isArray(data.products) && data.products.length > 0 &&
+    data.products.every(p => typeof p?.handle === 'string' && p.handle.length > 0 &&
+      Array.isArray(p.variants) && p.variants.length > 0 &&
+      p.variants.every(v => Number.isFinite(Number(v?.price_eur)) && Number(v.price_eur) > 0));
+}
+
+async function readCatalog(env, timeout = upstreamTimeoutMs(env)) {
+  if (env.CATALOG_URL !== CATALOG_URL) throw unavailable('invalid_configuration');
+  try {
+    return await withDeadline(async signal => {
+      const response = await fetch(CATALOG_URL, {
+        method: 'GET', headers: { accept: 'application/json' },
+        redirect: 'manual', cache: 'no-store', signal
+      });
+      if (response.status !== 200 || response.redirected ||
+          (response.url && response.url !== CATALOG_URL)) {
+        throw unavailable('http_error');
+      }
+      let data;
+      try { data = await response.json(); }
+      catch { throw unavailable('invalid_response'); }
+      if (!validCatalog(data)) throw unavailable('invalid_catalog');
+      return data;
+    }, timeout, 'catalog_timeout');
+  } catch (error) {
+    if (error?.diagnostic === 'catalog_timeout') {
+      error.monitorReason = 'timeout';
+      throw error;
+    }
+    if (error?.diagnostic === 'catalog_unavailable') throw error;
+    throw unavailable('request_failed');
+  }
+}
+
+module.exports = { readCatalog };
