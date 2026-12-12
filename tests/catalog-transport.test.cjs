@@ -76,6 +76,27 @@ test('monitor and pricing deadlines cover stalled catalog bodies and abort the r
   assert.ok(signals.every(signal=>signal.aborted));
 });
 
+test('oversized streams are cancelled before EOF even with a misleading length', async t => {
+  let cancelled = false;
+  const chunk = new Uint8Array(256 * 1024).fill(32);
+  intercept(t, async () => new Response(new ReadableStream({
+    pull(controller) { controller.enqueue(chunk); },
+    cancel() { cancelled = true; }
+  }), {headers:{'content-length':'100'}}));
+  await assert.rejects(readCatalog(env,500), {monitorReason:'invalid_response'});
+  assert.equal(cancelled,true);
+});
+
+test('a multibyte product name survives a chunk boundary', async t => {
+  const data = {...sample, name:'Cabelo ondulado – pérola'};
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  const split = bytes.indexOf(0xe2) + 1;
+  intercept(t,async()=>new Response(new ReadableStream({
+    start(c) { c.enqueue(bytes.slice(0,split)); c.enqueue(bytes.slice(split)); c.close(); }
+  })));
+  assert.deepEqual(await readCatalog(env),data);
+});
+
 test('checkout cannot start an order or contact a provider after a catalog redirect', async t => {
   const calls=[];
   intercept(t,async target=>{calls.push(target);return Response.redirect(url,307);});
