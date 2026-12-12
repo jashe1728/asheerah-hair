@@ -1,0 +1,42 @@
+name: Storefront checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: storefront-regression-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    name: Storefront regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the proposed merge with catalog history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Check historical pricing fixture
+        run: git cat-file -e e1926c948b5e411987672ae888c94beeaeec5554:catalog.json
+
+      - name: Install locked backend dependencies
+        run: npm ci --prefix backend --ignore-scripts --no-audit --no-fund
+
+      - name: Run repository tests
+        shell: bash
+        run: |
+          shopt -s failglob
+          node --test --test-concurrency=4 tests/*.test.cjs
